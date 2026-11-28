@@ -6,7 +6,6 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
-import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -83,12 +82,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.CardLayout
+import com.example.model.ChatDocument
 import com.example.model.isShortQuoteCandidate
 import com.example.model.visibleBlockStats
 import com.example.parser.ShareLinkExtractor
 import com.example.renderer.CardHtmlBridge
 import com.example.renderer.ThemeTokenMapper
 import com.example.viewmodel.WorkbenchViewModel
+import org.json.JSONTokener
 import java.util.Locale
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -576,8 +577,12 @@ fun WorkbenchScreen(
   }
 
   uiState.manualCopyUrl?.let { fallbackUrl ->
-    ManualCopyBrowserSheet(
+    VisualShareExtractorSheet(
       url = fallbackUrl,
+      defaultTitle = defaultDocTitle,
+      onExtracted = { doc ->
+        viewModel.applyExtractedDocument(doc)
+      },
       onImportClipboard = {
         val text = readClipboardText(context)
         if (text.isNullOrBlank()) {
@@ -778,12 +783,28 @@ private fun ImportContentDialog(
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ManualCopyBrowserSheet(
+private fun VisualShareExtractorSheet(
   url: String,
+  defaultTitle: String,
+  onExtracted: (ChatDocument) -> Unit,
   onImportClipboard: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  var sheetWebView by remember { mutableStateOf<WebView?>(null) }
+  var localHint by remember { mutableStateOf<String?>(null) }
+  var isRunningManualExtract by remember { mutableStateOf(false) }
+  val noContentHint = stringResource(R.string.manual_extract_no_content)
+
+  DisposableEffect(Unit) {
+    onDispose {
+      sheetWebView?.let { wv ->
+        wv.stopLoading()
+        wv.destroy()
+      }
+      sheetWebView = null
+    }
+  }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -805,6 +826,7 @@ private fun ManualCopyBrowserSheet(
           Text(
             text = stringResource(R.string.manual_browser_title),
             style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
             text = stringResource(R.string.manual_browser_hint),
@@ -813,7 +835,7 @@ private fun ManualCopyBrowserSheet(
           )
         }
         Spacer(modifier = Modifier.width(8.dp))
-        FilledTonalButton(
+        TextButton(
           onClick = onImportClipboard,
           modifier = Modifier.testTag("manual_browser_import_clipboard"),
         ) {
@@ -830,15 +852,7 @@ private fun ManualCopyBrowserSheet(
           .clip(RoundedCornerShape(16.dp)),
         factory = { ctx ->
           WebView(ctx).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            val defaultUa = settings.userAgentString.orEmpty()
-            if (defaultUa.isNotBlank()) {
-              settings.userAgentString = defaultUa.replace("; wv", "").replace("Version/4.0 ", "")
-            }
-            val cm = CookieManager.getInstance()
-            cm.setAcceptCookie(true)
-            cm.setAcceptThirdPartyCookies(this, true)
+            ShareLinkExtractor.configureExtractorWebView(this)
             webViewClient = object : WebViewClient() {
               override fun shouldOverrideUrlLoading(
                 view: WebView?,
@@ -846,11 +860,62 @@ private fun ManualCopyBrowserSheet(
               ): Boolean = false
             }
             loadUrl(url)
+            sheetWebView = this
           }
         },
       )
 
-      Spacer(modifier = Modifier.height(16.dp))
+      AnimatedVisibility(visible = localHint != null) {
+        Text(
+          text = localHint.orEmpty(),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+          modifier = Modifier.padding(top = 8.dp),
+        )
+      }
+
+      Spacer(modifier = Modifier.height(12.dp))
+
+      FilledTonalButton(
+        onClick = {
+          val wv = sheetWebView ?: return@FilledTonalButton
+          isRunningManualExtract = true
+          localHint = null
+          wv.evaluateJavascript(ShareLinkExtractor.MANUAL_EXTRACT_NOW_SCRIPT) { rawResult ->
+            isRunningManualExtract = false
+            val unquoted = runCatching {
+              JSONTokener(rawResult ?: "null").nextValue() as? String
+            }.getOrNull()
+            val doc = unquoted?.let {
+              ShareLinkExtractor.parseExtractedJson(it, wv.url ?: url, defaultTitle)
+            }
+            if (doc != null) {
+              onExtracted(doc)
+            } else {
+              localHint = noContentHint
+            }
+          }
+        },
+        enabled = !isRunningManualExtract,
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(48.dp)
+          .testTag("visual_sheet_extract_button"),
+      ) {
+        if (isRunningManualExtract) {
+          CircularProgressIndicator(
+            strokeWidth = 2.dp,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+        }
+        Text(
+          text = stringResource(R.string.action_extract_current_page),
+          style = MaterialTheme.typography.labelLarge,
+        )
+      }
+
+      Spacer(modifier = Modifier.height(12.dp))
     }
   }
 }

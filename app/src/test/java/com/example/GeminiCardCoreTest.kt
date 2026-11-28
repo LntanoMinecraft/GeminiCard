@@ -121,4 +121,50 @@ class GeminiCardCoreTest {
     )
     assertEquals(null, ShareLinkExtractor.extractShareUrl("普通 Markdown 文本"))
   }
+
+  @Test
+  fun shareLinkExtractor_parseExtractedJson_rejectsEmptyOrTooShortBody() {
+    val emptyJson = """{"title":"共享对话","turns":[]}"""
+    assertEquals(
+      null,
+      ShareLinkExtractor.parseExtractedJson(emptyJson, "https://share.gemini.google/abc", "Fallback")
+    )
+
+    val tooShortJson = """{"title":"标题","turns":[{"role":"MODEL","markdown":"短文本"}]}"""
+    assertEquals(
+      null,
+      ShareLinkExtractor.parseExtractedJson(tooShortJson, "https://share.gemini.google/abc", "Fallback")
+    )
+  }
+
+  @Test
+  fun shareLinkExtractor_parseExtractedJson_preservesTurnsCodeAndMath() {
+    val payload = """
+      {
+        "title": "高斯积分推导",
+        "turns": [
+          {"role": "USER", "markdown": "请给出高斯积分的公式以及一段 Kotlin 示例代码。"},
+          {"role": "MODEL", "markdown": "高斯积分的核心结果如下：\n\n$$\n\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n$$\n\n```kotlin\nfun gaussian() = kotlin.math.sqrt(kotlin.math.PI) / 2.0\n```"}
+        ]
+      }
+    """.trimIndent()
+
+    val doc = ShareLinkExtractor.parseExtractedJson(
+      payloadJson = payload,
+      sourceUrl = "https://share.gemini.google/xyz789",
+      fallbackTitle = "Fallback"
+    )
+    assertTrue("Expected non-null ChatDocument", doc != null)
+    requireNotNull(doc)
+    assertEquals("高斯积分推导", doc.title)
+    assertEquals("https://share.gemini.google/xyz789", doc.sourceUrl)
+    assertEquals(2, doc.turns.size)
+    assertEquals(Role.USER, doc.turns[0].role)
+    assertEquals(Role.MODEL, doc.turns[1].role)
+    assertEquals(
+      listOf(BlockType.PARAGRAPH, BlockType.MATH, BlockType.CODE),
+      doc.turns[1].blocks.map { it.type }
+    )
+    assertEquals("kotlin", doc.turns[1].blocks[2].language)
+  }
 }

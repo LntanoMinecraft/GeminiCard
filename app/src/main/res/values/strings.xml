@@ -37,11 +37,13 @@
     <string name="import_submit">生成预览</string>
 
     <!-- Share Link Extraction & Fallback -->
-    <string name="extracting_share_link">正在解析分享链接…</string>
-    <string name="extract_failed_title">未能从分享页提取正文</string>
-    <string name="extract_failed_desc">请检查网络，或直接复制页面内容后从剪贴板导入。</string>
-    <string name="manual_browser_title">手动复制对话</string>
-    <string name="manual_browser_hint">在下方复制文本后，点击右上角导入剪贴板</string>
+    <string name="extracting_share_link">正在解析分享链接正文…</string>
+    <string name="extract_failed_title">未能自动抓取到对话正文</string>
+    <string name="extract_failed_desc">可能存在弹窗或网络较慢，请在可视页面中确认正文显示后点击提取。</string>
+    <string name="manual_browser_title">可视网页提取</string>
+    <string name="manual_browser_hint">如有弹窗请先关闭，待对话加载完成后点击下方提取</string>
+    <string name="action_extract_current_page">提取当前页面对话</string>
+    <string name="manual_extract_no_content">尚未检测到对话正文，请稍候或关闭弹窗后重试</string>
 
     <!-- Layout & Quote Banner -->
     <string name="layout_chat">对话长图</string>

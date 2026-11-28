@@ -37,11 +37,13 @@
     <string name="import_submit">Preview</string>
 
     <!-- Share Link Extraction & Fallback -->
-    <string name="extracting_share_link">Parsing share link…</string>
-    <string name="extract_failed_title">Unable to parse share page</string>
-    <string name="extract_failed_desc">Check your connection or copy text manually and paste from clipboard.</string>
-    <string name="manual_browser_title">Manual copy</string>
-    <string name="manual_browser_hint">Copy text below, then import from clipboard</string>
+    <string name="extracting_share_link">Extracting shared conversation…</string>
+    <string name="extract_failed_title">Unable to auto-extract conversation</string>
+    <string name="extract_failed_desc">A prompt or slow connection may be blocking load. Open the page to extract manually.</string>
+    <string name="manual_browser_title">Visual page extractor</string>
+    <string name="manual_browser_hint">Dismiss any prompt, then tap below once messages appear</string>
+    <string name="action_extract_current_page">Extract conversation from page</string>
+    <string name="manual_extract_no_content">No conversation body detected yet — wait for content or dismiss prompts</string>
 
     <!-- Layout & Quote Banner -->
     <string name="layout_chat">Chat card</string>

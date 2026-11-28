@@ -311,10 +311,24 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
               isExtractingLink = false,
               extractionError = ShareExtractError(result.url, result.reason),
+              manualCopyUrl = result.url,
             )
           }
         }
       }
+    }
+  }
+
+  fun applyExtractedDocument(doc: ChatDocument) {
+    pushUndoSnapshot(_uiState.value.document)
+    _uiState.update {
+      it.copy(
+        document = doc,
+        extractionError = null,
+        manualCopyUrl = null,
+        canUndo = undoStack.isNotEmpty(),
+        canRedo = redoStack.isNotEmpty(),
+      )
     }
   }
 

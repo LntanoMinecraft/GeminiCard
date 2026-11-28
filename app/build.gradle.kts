@@ -18,7 +18,7 @@ android {
     applicationId = "com.lntano.geminicard"
     minSdk = 26
     targetSdk = 36
-    versionCode = 10 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1)
+    versionCode = 12 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1)
     versionName =
       System.getenv("RELEASE_VERSION")?.removePrefix("v")?.takeIf { it.isNotBlank() }
         ?: System.getenv("GITHUB_SHA")?.take(7)?.let { "1.0.0-dev-$it" }
