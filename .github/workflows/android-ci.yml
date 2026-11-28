@@ -68,7 +68,7 @@ jobs:
         id: signing
         shell: bash
         env:
-          RAW_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+          RAW_KEYSTORE_B64: ${{ secrets.SIGNING_KEY_BASE64 || secrets.SIGNING_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
           RAW_STORE_PASS: ${{ secrets.SIGNING_STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
           RAW_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS || secrets.KEY_ALIAS }}
           RAW_KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD || secrets.KEY_PASSWORD }}
@@ -94,7 +94,7 @@ jobs:
             echo "KEYSTORE_PATH=${KEYSTORE_TMP}" >> "$GITHUB_ENV"
             echo "has_release_signing=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::未检测到完整的 Release 签名 Secrets（SIGNING_KEYSTORE_BASE64 / SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD），本次仅构建 Debug 包。"
+            echo "::warning::未检测到完整的 Release 签名 Secrets（SIGNING_KEY_BASE64 / SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD），本次仅构建 Debug 包。"
             echo "has_release_signing=false" >> "$GITHUB_OUTPUT"
           fi
 
