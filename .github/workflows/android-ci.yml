@@ -64,31 +64,61 @@ jobs:
             echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Decode release keystore
+      - name: Prepare debug and release keystores
+        id: signing
         shell: bash
         env:
-          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          RAW_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+          RAW_STORE_PASS: ${{ secrets.SIGNING_STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          RAW_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS || secrets.KEY_ALIAS }}
+          RAW_KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD || secrets.KEY_PASSWORD }}
         run: |
-          if [[ -z "$SIGNING_KEYSTORE_BASE64" ]]; then
-            echo "::error::Missing secret SIGNING_KEYSTORE_BASE64"
-            exit 1
+          # 确保 debug.keystore 存在，避免 assembleDebug 找不到签名文件
+          if [[ ! -f "debug.keystore" ]]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
-          KEYSTORE_TMP="${RUNNER_TEMP}/geminicard-release.jks"
-          printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_TMP"
-          echo "SIGNING_KEYSTORE_PATH=${KEYSTORE_TMP}" >> "$GITHUB_ENV"
-          echo "KEYSTORE_FILE=${KEYSTORE_TMP}" >> "$GITHUB_ENV"
-          echo "KEYSTORE_PATH=${KEYSTORE_TMP}" >> "$GITHUB_ENV"
+
+          if [[ -n "$RAW_KEYSTORE_B64" && -n "$RAW_STORE_PASS" && -n "$RAW_KEY_PASS" ]]; then
+            KEYSTORE_TMP="${RUNNER_TEMP}/geminicard-release.jks"
+            printf '%s' "$RAW_KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_TMP"
+            echo "SIGNING_KEYSTORE_PATH=${KEYSTORE_TMP}" >> "$GITHUB_ENV"
+            echo "KEYSTORE_FILE=${KEYSTORE_TMP}" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=${KEYSTORE_TMP}" >> "$GITHUB_ENV"
+            echo "has_release_signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::未检测到完整的 Release 签名 Secrets（SIGNING_KEYSTORE_BASE64 / SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD），本次仅构建 Debug 包。"
+            echo "has_release_signing=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          if [[ -f "./gradlew" ]]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-configuration-cache
+          else
+            gradle assembleDebug --no-configuration-cache
+          fi
 
       - name: Build signed Release APK
+        if: steps.signing.outputs.has_release_signing == 'true'
         shell: bash
         env:
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-          KEYSTORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS || secrets.KEY_ALIAS || 'upload' }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD || secrets.KEY_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS || secrets.KEY_ALIAS || 'upload' }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD || secrets.KEY_PASSWORD }}
         run: |
           if [[ -f "./gradlew" ]]; then
             chmod +x ./gradlew
@@ -97,25 +127,38 @@ jobs:
             gradle assembleRelease --no-configuration-cache
           fi
 
-      - name: Rename APK and generate SHA-256 checksum
+      - name: Package APKs and generate SHA-256 checksums
         shell: bash
         env:
           ARTIFACT_VER: ${{ steps.meta.outputs.version }}
+          HAS_RELEASE: ${{ steps.signing.outputs.has_release_signing }}
         run: |
-          APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          if [[ ! -f "$APK_SRC" ]]; then
-            echo "::error::Expected APK not found at $APK_SRC"
-            ls -la app/build/outputs/apk/release/ || true
-            exit 1
-          fi
           OUT_DIR="dist"
           mkdir -p "$OUT_DIR"
-          OUT_APK="${OUT_DIR}/GeminiCard-${ARTIFACT_VER}.apk"
-          cp "$APK_SRC" "$OUT_APK"
-          (cd "$OUT_DIR" && sha256sum "GeminiCard-${ARTIFACT_VER}.apk" > "GeminiCard-${ARTIFACT_VER}.apk.sha256")
+
+          DEBUG_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          if [[ -f "$DEBUG_SRC" ]]; then
+            cp "$DEBUG_SRC" "${OUT_DIR}/GeminiCard-${ARTIFACT_VER}-debug.apk"
+            (cd "$OUT_DIR" && sha256sum "GeminiCard-${ARTIFACT_VER}-debug.apk" > "GeminiCard-${ARTIFACT_VER}-debug.apk.sha256")
+          else
+            echo "::error::Expected Debug APK not found at $DEBUG_SRC"
+            exit 1
+          fi
+
+          if [[ "$HAS_RELEASE" == "true" ]]; then
+            RELEASE_SRC="app/build/outputs/apk/release/app-release.apk"
+            if [[ -f "$RELEASE_SRC" ]]; then
+              cp "$RELEASE_SRC" "${OUT_DIR}/GeminiCard-${ARTIFACT_VER}-release.apk"
+              (cd "$OUT_DIR" && sha256sum "GeminiCard-${ARTIFACT_VER}-release.apk" > "GeminiCard-${ARTIFACT_VER}-release.apk.sha256")
+            else
+              echo "::error::Expected Release APK not found at $RELEASE_SRC"
+              exit 1
+            fi
+          fi
+
           ls -lh "$OUT_DIR"
 
-      - name: Upload workflow artifact
+      - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: GeminiCard-${{ steps.meta.outputs.version }}
@@ -131,5 +174,5 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
           files: |
-            dist/GeminiCard-${{ steps.meta.outputs.version }}.apk
-            dist/GeminiCard-${{ steps.meta.outputs.version }}.apk.sha256
+            dist/GeminiCard-*.apk
+            dist/GeminiCard-*.apk.sha256
