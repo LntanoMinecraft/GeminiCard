@@ -12,7 +12,10 @@ import java.util.UUID
 
 object MarkdownBlockParser {
 
-  private val USER_PREFIX = Regex("""^\s*(?:Q|Question|User|Prompt|问|提问|我)\s*[:：]\s*(.*)$""", RegexOption.IGNORE_CASE)
+  private val USER_PREFIX = Regex(
+    """^\s*(?:(?:Q|Question|User|Prompt|问|提问|我)\s*[:：]|(?:你说|You\s+said)(?:\s*[:：]|\s+|$))\s*(.*)$""",
+    RegexOption.IGNORE_CASE,
+  )
   private val MODEL_PREFIX = Regex("""^\s*(?:A|Answer|Gemini|Model|Assistant|答|回复)\s*[:：]\s*(.*)$""", RegexOption.IGNORE_CASE)
   private val HR_SEPARATOR = Regex("""^\s*-{3,}\s*$""")
   private val FENCE_START = Regex("""^\s*(`{3,}|~{3,})(.*)$""")
@@ -28,9 +31,17 @@ object MarkdownBlockParser {
     title: String = "Gemini 对话摘录",
     sourceUrl: String? = null,
   ): ChatDocument {
-    val normalized = rawInput.replace("\r\n", "\n").trim()
+    val normalized = ShareLinkExtractor.normalizeUnicodeText(rawInput).trim()
     val rawTurns = splitIntoRawTurns(normalized)
-    val turns = rawTurns.mapIndexedNotNull { index, (role, content) ->
+    val sanitizedTurns = rawTurns.mapNotNull { (role, content) ->
+      val cleaned = if (role == Role.USER) {
+        ShareLinkExtractor.cleanUserPromptText(content)
+      } else {
+        content.trim()
+      }
+      if (cleaned.isBlank()) null else role to cleaned
+    }
+    val turns = sanitizedTurns.mapIndexedNotNull { index, (role, content) ->
       val blocks = parseBlocks(content, turnIndex = index)
       if (blocks.isEmpty()) null
       else ChatTurn(
@@ -41,9 +52,15 @@ object MarkdownBlockParser {
       )
     }
 
+    val resolvedTitle = ShareLinkExtractor.resolveDocumentTitle(
+      rawTitle = title,
+      turns = sanitizedTurns,
+      fallbackTitle = "Gemini 对话摘录",
+    )
+
     return ChatDocument(
       id = "doc_${UUID.randomUUID().toString().take(8)}",
-      title = title.ifBlank { "Gemini 对话摘录" },
+      title = resolvedTitle,
       sourceUrl = sourceUrl,
       createdAtText = formatCurrentDate(),
       turns = turns,
@@ -55,8 +72,16 @@ object MarkdownBlockParser {
     title: String,
     sourceUrl: String? = null,
   ): ChatDocument {
-    val turns = extractedTurns.mapIndexedNotNull { index, (role, markdown) ->
-      val blocks = parseBlocks(markdown.replace("\r\n", "\n").trim(), turnIndex = index)
+    val sanitizedPairs = extractedTurns.mapNotNull { (role, markdown) ->
+      val cleaned = if (role == Role.USER) {
+        ShareLinkExtractor.cleanUserPromptText(markdown)
+      } else {
+        ShareLinkExtractor.normalizeUnicodeText(markdown).trim()
+      }
+      if (cleaned.isBlank()) null else role to cleaned
+    }
+    val turns = sanitizedPairs.mapIndexedNotNull { index, (role, markdown) ->
+      val blocks = parseBlocks(markdown, turnIndex = index)
       if (blocks.isEmpty()) null
       else ChatTurn(
         id = "turn_${index}_${UUID.randomUUID().toString().take(6)}",
@@ -65,9 +90,14 @@ object MarkdownBlockParser {
         blocks = blocks,
       )
     }
+    val resolvedTitle = ShareLinkExtractor.resolveDocumentTitle(
+      rawTitle = title,
+      turns = sanitizedPairs,
+      fallbackTitle = "Gemini 对话摘录",
+    )
     return ChatDocument(
       id = "doc_${UUID.randomUUID().toString().take(8)}",
-      title = title.ifBlank { "Gemini 对话摘录" },
+      title = resolvedTitle,
       sourceUrl = sourceUrl,
       createdAtText = formatCurrentDate(),
       turns = turns,

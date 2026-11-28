@@ -3,8 +3,13 @@ package com.example.parser
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -24,8 +29,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.coroutines.resume
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 sealed interface ShareExtractResult {
@@ -34,6 +43,9 @@ sealed interface ShareExtractResult {
 }
 
 object ShareLinkExtractor {
+
+  private const val CHROME_MOBILE_UA =
+    "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
   /**
    * Unified matcher for all three Gemini share link domains:
@@ -48,9 +60,18 @@ object ShareLinkExtractor {
 
   private val TRAILING_PUNCTUATION = setOf('.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？', '）', '】', '」')
 
-  private val USER_SAY_PREFIX_REGEX = Regex("""^(?:你说|You\s+said)\s*[:：]?\s*""", RegexOption.IGNORE_CASE)
+  private val INVISIBLE_CHARS_REGEX = Regex("""[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]""")
+  private val UNICODE_HSPACE_REGEX = Regex("""[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]""")
+  private val USER_SAY_PREFIX_REGEX = Regex(
+    """^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)\s*[:：]?\s*""",
+    RegexOption.IGNORE_CASE,
+  )
+  private val STANDALONE_USER_SAY_LINE_REGEX = Regex(
+    """^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)\s*[:：]?\s*$""",
+    RegexOption.IGNORE_CASE,
+  )
   private val DUPLICATE_WITH_SPACE_REGEX = Regex("""^([\s\S]+?)\s+\1$""")
-  private val MARKDOWN_IMAGE_REGEX = Regex("""!\[[^\]]*]\([^)]+\)""")
+  private val MARKDOWN_IMAGE_REGEX = Regex("""!\[[^\]]*]\(([^)]+)\)""")
   private val GENERIC_TITLE_REGEX = Regex(
     """^(?:google\s+)?gemini(?:\s*[-—–|·:]\s*.*)?$""",
     RegexOption.IGNORE_CASE,
@@ -70,6 +91,14 @@ object ShareLinkExtractor {
     val markdown: String,
   )
 
+  fun normalizeUnicodeText(input: String): String {
+    return input
+      .replace("\r\n", "\n")
+      .replace("\r", "\n")
+      .replace(INVISIBLE_CHARS_REGEX, "")
+      .replace(UNICODE_HSPACE_REGEX, " ")
+  }
+
   fun extractShareUrl(text: String?): String? {
     if (text.isNullOrBlank()) return null
     val raw = SHARE_URL_REGEX.find(text)?.value ?: return null
@@ -88,24 +117,37 @@ object ShareLinkExtractor {
   }
 
   /**
-   * Strips leading accessibility prefixes ("你说" / "You said") and collapses exact duplicated
-   * prompt text (e.g. `A + whitespace + A` or `A + A`) while preserving attached markdown images.
+   * Strips invisible Unicode/bidi chars, normalizes non-breaking/fullwidth spaces,
+   * removes accessibility prefixes ("你说" / "You said"), and collapses exact duplicated
+   * prompt text (e.g. `A + whitespace + A`, `A + A`, or duplicated line blocks)
+   * while preserving attached markdown images.
    */
   fun cleanUserPromptText(raw: String): String {
-    val normalized = raw.replace("\r\n", "\n").trim()
+    val normalized = normalizeUnicodeText(raw).trim()
     if (normalized.isEmpty()) return ""
 
-    // Separate markdown image lines from text so dedup operates cleanly on prompt text
     val images = mutableListOf<String>()
     val textOnly = MARKDOWN_IMAGE_REGEX.replace(normalized) { match ->
       images.add(match.value)
       ""
     }.trim()
 
-    var cleaned = collapseDuplicateString(textOnly)
-    cleaned = stripUserPrefix(cleaned)
-    cleaned = collapseDuplicateString(cleaned)
-    cleaned = stripUserPrefix(cleaned)
+    val filteredLines = textOnly
+      .split("\n")
+      .map { it.trim() }
+      .filterNot { STANDALONE_USER_SAY_LINE_REGEX.matches(it) }
+      .joinToString("\n")
+      .trim()
+
+    var cleaned = filteredLines
+    repeat(3) {
+      val step1 = collapseDuplicateString(cleaned)
+      val step2 = stripUserPrefix(step1)
+      val step3 = collapseDuplicateString(step2)
+      val step4 = stripUserPrefix(step3)
+      if (step4 == cleaned) return@repeat
+      cleaned = step4
+    }
 
     return when {
       cleaned.isNotEmpty() && images.isNotEmpty() -> cleaned + "\n\n" + images.joinToString("\n\n")
@@ -117,7 +159,7 @@ object ShareLinkExtractor {
 
   private fun stripUserPrefix(input: String): String {
     var result = input.trim()
-    repeat(3) {
+    repeat(4) {
       val next = USER_SAY_PREFIX_REGEX.replaceFirst(result, "").trim()
       if (next == result) return result
       result = next
@@ -129,13 +171,22 @@ object ShareLinkExtractor {
     val trimmed = input.trim()
     if (trimmed.length < 2) return trimmed
 
-    // Case 1: `A + whitespace + A`
+    // Case 1: Line-block exact repeat `[L1..Ln, L1..Ln]`
+    val nonEmptyLines = trimmed.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+    if (nonEmptyLines.size >= 2 && nonEmptyLines.size % 2 == 0) {
+      val halfLines = nonEmptyLines.size / 2
+      if (nonEmptyLines.subList(0, halfLines) == nonEmptyLines.subList(halfLines, nonEmptyLines.size)) {
+        return nonEmptyLines.subList(0, halfLines).joinToString("\n").trim()
+      }
+    }
+
+    // Case 2: `A + whitespace + A`
     val spacedMatch = DUPLICATE_WITH_SPACE_REGEX.matchEntire(trimmed)
     if (spacedMatch != null) {
       return spacedMatch.groupValues[1].trim()
     }
 
-    // Case 2: Exact consecutive duplicate `A + A` without separating whitespace
+    // Case 3: Exact consecutive duplicate `A + A` without separating whitespace
     if (trimmed.length % 2 == 0) {
       val half = trimmed.length / 2
       val first = trimmed.substring(0, half)
@@ -149,14 +200,27 @@ object ShareLinkExtractor {
   }
 
   fun isGenericGeminiTitle(rawTitle: String?): Boolean {
-    val t = rawTitle.orEmpty().trim()
+    val t = normalizeUnicodeText(rawTitle.orEmpty())
+      .replace(Regex("""\s+"""), " ")
+      .trim()
     if (t.isEmpty()) return true
-    if (t.contains("直接体验 Google AI", ignoreCase = true)) return true
-    if (t.contains("体验 Google AI", ignoreCase = true)) return true
-    if (t.contains("direct access to Google AI", ignoreCase = true)) return true
-    if (t.contains("Chat with Google AI", ignoreCase = true)) return true
-    if (t.equals("Gemini", ignoreCase = true) || t.equals("Google Gemini", ignoreCase = true)) return true
-    if (GENERIC_TITLE_REGEX.matches(t) && (t.contains("Google AI", ignoreCase = true) || t.length <= 16)) {
+    if (t.contains("Google AI", ignoreCase = true)) return true
+    if (t.contains("直接体验", ignoreCase = true)) return true
+    if (t.contains("体验 Google", ignoreCase = true)) return true
+    if (t.equals("Gemini", ignoreCase = true) ||
+      t.equals("Google Gemini", ignoreCase = true) ||
+      t.equals("Gemini AI", ignoreCase = true)
+    ) {
+      return true
+    }
+    if (GENERIC_TITLE_REGEX.matches(t) && (
+        t.contains("黑科技", ignoreCase = true) ||
+          t.contains("AI", ignoreCase = true) ||
+          t.contains("chat", ignoreCase = true) ||
+          t.contains("direct", ignoreCase = true) ||
+          t.length <= 18
+      )
+    ) {
       return true
     }
     return false
@@ -167,7 +231,8 @@ object ShareLinkExtractor {
     turns: List<Pair<Role, String>>,
     fallbackTitle: String,
   ): String {
-    val cleanedRaw = rawTitle.orEmpty()
+    val cleanedRaw = normalizeUnicodeText(rawTitle.orEmpty())
+      .replace(Regex("""\s+"""), " ")
       .replace(Regex("""\s*[-—–|]\s*(?:Google\s+)?Gemini\s*$""", RegexOption.IGNORE_CASE), "")
       .trim()
 
@@ -187,7 +252,12 @@ object ShareLinkExtractor {
       return firstUserText.take(18).trimEnd()
     }
 
-    return fallbackTitle.ifBlank { "Gemini 对话摘录" }
+    val cleanFallback = normalizeUnicodeText(fallbackTitle).trim()
+    if (!isGenericGeminiTitle(cleanFallback)) {
+      return cleanFallback
+    }
+
+    return "Gemini 对话摘录"
   }
 
   /**
@@ -209,7 +279,7 @@ object ShareLinkExtractor {
         val md = if (role == Role.USER) {
           cleanUserPromptText(turn.markdown)
         } else {
-          turn.markdown.trim()
+          normalizeUnicodeText(turn.markdown).trim()
         }
         role to md
       }
@@ -234,6 +304,154 @@ object ShareLinkExtractor {
     )
   }
 
+  /**
+   * Downloads any remaining `https://` / `http://` conversation images on Dispatchers.IO using
+   * WebView session cookies (bypassing browser CORS restrictions) and inlines them as compact
+   * Base64 JPEG Data URIs so both live preview and offline PNG export render them reliably.
+   */
+  suspend fun inlineRemoteImagesInDocument(
+    doc: ChatDocument,
+    refererUrl: String = "https://gemini.google.com/",
+  ): ChatDocument = withContext(Dispatchers.IO) {
+    val remoteUrls = linkedSetOf<String>()
+    doc.turns.forEach { turn ->
+      turn.blocks.forEach { block ->
+        MARKDOWN_IMAGE_REGEX.findAll(block.rawMarkdown).forEach { match ->
+          val url = match.groupValues[1].trim()
+          if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
+            remoteUrls.add(url)
+          }
+        }
+      }
+    }
+    if (remoteUrls.isEmpty()) return@withContext doc
+
+    val resolvedMap = mutableMapOf<String, String>()
+    val skippedSmallUrls = mutableSetOf<String>()
+
+    for (imgUrl in remoteUrls) {
+      when (val fetched = fetchAndInlineImage(imgUrl, refererUrl)) {
+        is ImageFetchOutcome.Inlined -> resolvedMap[imgUrl] = fetched.dataUri
+        ImageFetchOutcome.TooSmallIcon -> skippedSmallUrls.add(imgUrl)
+        ImageFetchOutcome.KeepRemoteFallback -> Unit
+      }
+    }
+
+    if (resolvedMap.isEmpty() && skippedSmallUrls.isEmpty()) return@withContext doc
+
+    val updatedTurns = doc.turns.mapNotNull { turn ->
+      val updatedBlocks = turn.blocks.mapNotNull { block ->
+        val updatedMd = MARKDOWN_IMAGE_REGEX.replace(block.rawMarkdown) { match ->
+          val url = match.groupValues[1].trim()
+          when {
+            url in skippedSmallUrls -> ""
+            url in resolvedMap -> "![](${resolvedMap[url]})"
+            else -> match.value
+          }
+        }.trim()
+        if (updatedMd.isEmpty()) null else block.copy(rawMarkdown = updatedMd)
+      }
+      if (updatedBlocks.isEmpty()) null else turn.copy(blocks = updatedBlocks)
+    }
+
+    if (updatedTurns.isEmpty()) doc else doc.copy(turns = updatedTurns)
+  }
+
+  private sealed interface ImageFetchOutcome {
+    data class Inlined(val dataUri: String) : ImageFetchOutcome
+    data object TooSmallIcon : ImageFetchOutcome
+    data object KeepRemoteFallback : ImageFetchOutcome
+  }
+
+  private fun fetchAndInlineImage(imgUrl: String, refererUrl: String): ImageFetchOutcome {
+    var conn: HttpURLConnection? = null
+    return try {
+      val cookieManager = runCatching { CookieManager.getInstance() }.getOrNull()
+      val hostCookies = runCatching { cookieManager?.getCookie(imgUrl) }.getOrNull().orEmpty()
+      val geminiCookies = runCatching { cookieManager?.getCookie("https://gemini.google.com") }.getOrNull().orEmpty()
+      val combinedCookies = listOf(hostCookies, geminiCookies)
+        .filter { it.isNotBlank() }
+        .distinct()
+        .joinToString("; ")
+
+      conn = (URL(imgUrl).openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = true
+        connectTimeout = 6_000
+        readTimeout = 8_000
+        setRequestProperty("User-Agent", CHROME_MOBILE_UA)
+        setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+        setRequestProperty("Referer", refererUrl.ifBlank { "https://gemini.google.com/" })
+        if (combinedCookies.isNotBlank()) {
+          setRequestProperty("Cookie", combinedCookies)
+        }
+      }
+
+      if (conn.responseCode !in 200..299) {
+        return ImageFetchOutcome.KeepRemoteFallback
+      }
+
+      val contentType = conn.contentType.orEmpty().lowercase()
+      if (contentType.contains("svg") || (contentType.isNotBlank() && !contentType.startsWith("image/"))) {
+        return ImageFetchOutcome.KeepRemoteFallback
+      }
+
+      val maxBytes = 8 * 1024 * 1024
+      val bytes = conn.inputStream.use { input ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+          val read = input.read(buf)
+          if (read <= 0) break
+          total += read
+          if (total > maxBytes) return ImageFetchOutcome.KeepRemoteFallback
+          out.write(buf, 0, read)
+        }
+        out.toByteArray()
+      }
+
+      val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        ?: return ImageFetchOutcome.KeepRemoteFallback
+
+      try {
+        if (decoded.width < 64 || decoded.height < 64) {
+          return ImageFetchOutcome.TooSmallIcon
+        }
+
+        val maxDim = 1600f
+        val scale = min(1f, maxDim / max(decoded.width, decoded.height).toFloat())
+        val dstW = max(1, (decoded.width * scale).roundToInt())
+        val dstH = max(1, (decoded.height * scale).roundToInt())
+
+        val flattened = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        try {
+          val canvas = Canvas(flattened)
+          canvas.drawColor(Color.WHITE)
+          if (dstW != decoded.width || dstH != decoded.height) {
+            val scaled = Bitmap.createScaledBitmap(decoded, dstW, dstH, true)
+            canvas.drawBitmap(scaled, 0f, 0f, null)
+            scaled.recycle()
+          } else {
+            canvas.drawBitmap(decoded, 0f, 0f, null)
+          }
+
+          val jpegOut = ByteArrayOutputStream()
+          flattened.compress(Bitmap.CompressFormat.JPEG, 90, jpegOut)
+          val b64 = Base64.encodeToString(jpegOut.toByteArray(), Base64.NO_WRAP)
+          ImageFetchOutcome.Inlined("data:image/jpeg;base64,$b64")
+        } finally {
+          flattened.recycle()
+        }
+      } finally {
+        decoded.recycle()
+      }
+    } catch (_: Throwable) {
+      ImageFetchOutcome.KeepRemoteFallback
+    } finally {
+      conn?.disconnect()
+    }
+  }
+
   @SuppressLint("SetJavaScriptEnabled")
   fun configureExtractorWebView(webView: WebView) {
     webView.settings.apply {
@@ -247,7 +465,7 @@ object ShareLinkExtractor {
       userAgentString = if (defaultUa.isNotBlank()) {
         defaultUa.replace("; wv", "").replace("Version/4.0 ", "")
       } else {
-        "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        CHROME_MOBILE_UA
       }
     }
     val cookieManager = CookieManager.getInstance()
@@ -275,6 +493,22 @@ object ShareLinkExtractor {
 
   @SuppressLint("SetJavaScriptEnabled")
   suspend fun extractFromUrl(
+    context: Context,
+    url: String,
+    fallbackTitle: String,
+  ): ShareExtractResult {
+    val rawResult = extractFromWebViewOnMain(context, url, fallbackTitle)
+    return when (rawResult) {
+      is ShareExtractResult.Success -> {
+        val inlinedDoc = inlineRemoteImagesInDocument(rawResult.document, refererUrl = url)
+        ShareExtractResult.Success(inlinedDoc)
+      }
+      is ShareExtractResult.Failed -> rawResult
+    }
+  }
+
+  @SuppressLint("SetJavaScriptEnabled")
+  private suspend fun extractFromWebViewOnMain(
     context: Context,
     url: String,
     fallbackTitle: String,
@@ -417,22 +651,22 @@ object ShareLinkExtractor {
   /**
    * Shared DOM extraction core:
    * - Recursive open shadowRoot traversal & composed ancestry deduplication
-   * - Clean USER prompt extraction (clones node, strips accessibility/hidden elements,
-   *   reads innermost `.query-text-line` / `.query-text`, strips "你说"/"You said" & dedupes)
-   * - Content image extraction with size/avatar filtering & Base64 Data URI inlining
-   *   (canvas.toDataURL -> fetch/FileReader -> https fallback)
-   * - Boilerplate/disclaimer filtering & rich Markdown preservation (code, tables, lists, LaTeX)
+   * - Live computedStyle visibility filtering (strips sr-only / visually-hidden / display:none / aria-hidden)
+   * - Clean USER prompt extraction (reads ONLY single visible .query-text / .query-text-line,
+   *   normalizes Unicode invisible/NBSP chars, strips "你说"/"You said" & folds duplicate halves)
+   * - Content image extraction including <button>-wrapped and file-preview-chip attachments,
+   *   excluding avatars & < 64x64 UI icons, inlining via canvas / fetch with HTTPS fallback
    */
   private const val SHARED_EXTRACTOR_CORE_JS = """
     var SKIP_TAGS = {
-      script: 1, style: 1, noscript: 1, button: 1, nav: 1, header: 1, footer: 1,
+      script: 1, style: 1, noscript: 1, nav: 1, header: 1, footer: 1,
       aside: 1, svg: 1, form: 1, input: 1, textarea: 1, select: 1, iframe: 1,
       "mat-icon": 1, "mat-toolbar": 1, "bard-sidenav": 1, "share-footer": 1,
       "feedback-buttons": 1, "message-actions": 1, "tts-control": 1, "response-footer": 1,
       "bard-avatar": 1
     };
 
-    var HIDDEN_SELECTOR = ".cdk-visually-hidden, .sr-only, [aria-hidden='true'], button, mat-icon";
+    var HIDDEN_SELECTOR = ".cdk-visually-hidden, .visually-hidden, .sr-only, .screen-reader-only, [aria-hidden='true'], [hidden], button, mat-icon, script, style";
 
     var BOILERPLATE_PATTERNS = [
       /Gemini\s*显示的信息/i,
@@ -452,8 +686,16 @@ object ShareLinkExtractor {
       /^\s*(Created with|使用以下工具创建|Shared via Gemini)\b/i
     ];
 
+    function normalizeUnicodeJs(str) {
+      return String(str || "")
+        .replace(/\r\n/g, "\n")
+        .replace(/\r/g, "\n")
+        .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, "")
+        .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+    }
+
     function isBoilerplateText(text) {
-      var trimmed = String(text || "").trim();
+      var trimmed = normalizeUnicodeJs(text).trim();
       if (!trimmed) return true;
       for (var i = 0; i < BOILERPLATE_PATTERNS.length; i++) {
         if (BOILERPLATE_PATTERNS[i].test(trimmed)) return true;
@@ -465,7 +707,7 @@ object ShareLinkExtractor {
       if (!el || el.nodeType !== 1) return false;
       var tag = el.tagName.toLowerCase();
       if (SKIP_TAGS[tag]) return true;
-      if (el.getAttribute("aria-hidden") === "true") return true;
+      if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("hidden")) return true;
       var role = (el.getAttribute("role") || "").toLowerCase();
       if (role === "navigation" || role === "banner" || role === "contentinfo" || role === "dialog" || role === "toolbar") {
         return true;
@@ -473,7 +715,9 @@ object ShareLinkExtractor {
       var cls = String(el.className || "").toLowerCase();
       if (
         cls.indexOf("cdk-visually-hidden") !== -1 ||
+        cls.indexOf("visually-hidden") !== -1 ||
         cls.indexOf("sr-only") !== -1 ||
+        cls.indexOf("screen-reader") !== -1 ||
         cls.indexOf("disclaimer") !== -1 ||
         cls.indexOf("footer") !== -1 ||
         cls.indexOf("navbar") !== -1 ||
@@ -483,6 +727,26 @@ object ShareLinkExtractor {
       ) {
         return true;
       }
+      return false;
+    }
+
+    function isVisuallyHiddenLive(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (isExcludedChromeElement(el)) return true;
+      var tag = el.tagName.toLowerCase();
+      if (tag === "button") return true;
+      try {
+        var cs = window.getComputedStyle(el);
+        if (cs) {
+          if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return true;
+          if (parseFloat(cs.opacity) === 0) return true;
+          var clip = cs.clip || "";
+          if (clip === "rect(0px, 0px, 0px, 0px)" || clip === "rect(1px, 1px, 1px, 1px)") return true;
+          var w = parseFloat(cs.width);
+          var h = parseFloat(cs.height);
+          if (!isNaN(w) && !isNaN(h) && w <= 2 && h <= 2 && cs.overflow === "hidden") return true;
+        }
+      } catch (e) {}
       return false;
     }
 
@@ -555,7 +819,7 @@ object ShareLinkExtractor {
     function filterInnermostNodes(nodes) {
       var valid = [];
       for (var i = 0; i < nodes.length; i++) {
-        if (nodes[i] && !isExcludedChromeElement(nodes[i])) {
+        if (nodes[i] && !isVisuallyHiddenLive(nodes[i])) {
           valid.push(nodes[i]);
         }
       }
@@ -569,26 +833,52 @@ object ShareLinkExtractor {
       });
     }
 
-    function cloneWithoutHidden(el) {
-      var clone = el.cloneNode(true);
-      try {
-        var junk = clone.querySelectorAll(HIDDEN_SELECTOR);
-        for (var i = junk.length - 1; i >= 0; i--) {
-          if (junk[i].parentNode) {
-            junk[i].parentNode.removeChild(junk[i]);
-          }
+    function extractVisibleTextLive(root) {
+      var buf = [];
+      function walk(node) {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          buf.push(node.nodeValue || "");
+          return;
         }
-      } catch (e) {}
-      return clone;
+        if (node.nodeType !== 1) return;
+        if (isVisuallyHiddenLive(node)) return;
+        var tag = node.tagName.toLowerCase();
+        if (tag === "br") {
+          buf.push("\n");
+          return;
+        }
+        if (node.shadowRoot) {
+          Array.prototype.forEach.call(node.shadowRoot.childNodes, walk);
+        }
+        Array.prototype.forEach.call(node.childNodes, walk);
+        if (tag === "p" || tag === "div" || tag === "li") {
+          buf.push("\n");
+        }
+      }
+      walk(root);
+      return normalizeUnicodeJs(buf.join("")).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
     }
 
     function collapseDuplicateJs(input) {
-      var s = String(input || "").trim();
+      var s = normalizeUnicodeJs(input).trim();
+      if (s.length < 2) return s;
+
+      var lines = s.split("\n").map(function(l) { return l.trim(); }).filter(function(l) { return l.length > 0; });
+      if (lines.length >= 2 && lines.length % 2 === 0) {
+        var halfL = lines.length / 2;
+        var sameLines = true;
+        for (var i = 0; i < halfL; i++) {
+          if (lines[i] !== lines[halfL + i]) { sameLines = false; break; }
+        }
+        if (sameLines) return lines.slice(0, halfL).join("\n").trim();
+      }
+
       var spaced = s.match(/^([\s\S]+?)\s+\1$/);
       if (spaced && spaced[1]) {
         return spaced[1].trim();
       }
-      if (s.length >= 2 && s.length % 2 === 0) {
+      if (s.length % 2 === 0) {
         var half = s.length / 2;
         if (s.slice(0, half) === s.slice(half)) {
           return s.slice(0, half).trim();
@@ -598,19 +888,26 @@ object ShareLinkExtractor {
     }
 
     function cleanUserPromptString(raw) {
-      var s = String(raw || "").replace(/\r\n/g, "\n").trim();
-      var prefixRe = /^(?:你说|You\s+said)\s*[:：]?\s*/i;
-      s = collapseDuplicateJs(s);
-      for (var k = 0; k < 3; k++) {
-        var next = s.replace(prefixRe, "").trim();
-        if (next === s) break;
-        s = next;
-      }
-      s = collapseDuplicateJs(s);
-      for (var m = 0; m < 2; m++) {
-        var next2 = s.replace(prefixRe, "").trim();
-        if (next2 === s) break;
-        s = next2;
+      var s = normalizeUnicodeJs(raw).trim();
+      var standaloneRe = /^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)\s*[:：]?\s*$/i;
+      var prefixRe = /^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)\s*[:：]?\s*/i;
+
+      s = s.split("\n")
+        .map(function(l) { return l.trim(); })
+        .filter(function(l) { return !standaloneRe.test(l); })
+        .join("\n")
+        .trim();
+
+      for (var pass = 0; pass < 3; pass++) {
+        var before = s;
+        s = collapseDuplicateJs(s);
+        for (var k = 0; k < 3; k++) {
+          var next = s.replace(prefixRe, "").trim();
+          if (next === s) break;
+          s = next;
+        }
+        s = collapseDuplicateJs(s);
+        if (s === before) break;
       }
       return s;
     }
@@ -639,8 +936,16 @@ object ShareLinkExtractor {
 
       var p = img.parentElement;
       for (var depth = 0; depth < 3 && p; depth++) {
-        var pMeta = (p.tagName + " " + (p.className || "")).toLowerCase();
-        if (/(?:avatar|profile|icon|badge|toolbar|header|footer|action-bar|chip)/.test(pMeta)) {
+        var pTag = (p.tagName || "").toLowerCase();
+        var pCls = String(p.className || "").toLowerCase();
+        if (
+          pTag === "bard-avatar" ||
+          pTag === "mat-toolbar" ||
+          pTag === "share-footer" ||
+          pTag === "feedback-buttons" ||
+          pTag === "message-actions" ||
+          /(?:avatar|profile-pic|user-icon|toolbar|navbar|top-bar|action-bar|disclaimer|footer)/.test(pCls)
+        ) {
           return true;
         }
         p = p.parentElement;
@@ -659,7 +964,7 @@ object ShareLinkExtractor {
         return true;
       }
       var rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
-      if (rect.width > 0 && rect.height > 0 && (rect.width < 64 || rect.height < 64)) {
+      if (rect.width > 0 && rect.height > 0 && (rect.width < 48 || rect.height < 48)) {
         return true;
       }
       return false;
@@ -745,10 +1050,22 @@ object ShareLinkExtractor {
     }
 
     function prepareImagesInDom() {
-      var imgs = queryAllDeep(document, "share-turn-viewer img, user-query img, model-response img, message-content img, .markdown img, response-container img");
+      var imgs = queryAllDeep(
+        document,
+        "share-turn-viewer img, user-query img, user-query-file-preview img, model-response img, message-content img, .markdown img, response-container img, generated-image img, single-image img"
+      );
       if (!imgs.length) return Promise.resolve();
 
-      var tasks = imgs.map(function(img) {
+      var seen = new Set();
+      var uniqueImgs = [];
+      imgs.forEach(function(img) {
+        if (img && !seen.has(img)) {
+          seen.add(img);
+          uniqueImgs.push(img);
+        }
+      });
+
+      var tasks = uniqueImgs.map(function(img) {
         if (!img || isExcludedChromeElement(img)) return Promise.resolve();
         var rawSrc = resolveRawImgSrc(img);
         if (!rawSrc || isAvatarOrUiIcon(img, rawSrc)) {
@@ -800,53 +1117,65 @@ object ShareLinkExtractor {
       return "\n\n![](" + resolved + ")\n\n";
     }
 
-    function extractUserTurnMarkdown(userEl) {
+    function extractUserTurnMarkdown(userEl, extraImageScope) {
       if (!userEl) return "";
       var text = "";
 
-      // Priority 1: innermost .query-text-line nodes joined by newline
-      var lineNodes = filterInnermostNodes(queryAllDeep(userEl, ".query-text-line"));
-      if (lineNodes.length > 0) {
-        var lines = [];
-        lineNodes.forEach(function(ln) {
-          var cleanClone = cloneWithoutHidden(ln);
-          var t = (cleanClone.innerText || cleanClone.textContent || "").trim();
-          if (t && !isBoilerplateText(t)) lines.push(t);
-        });
-        text = lines.join("\n");
-      }
-
-      // Priority 2: innermost .query-text container (never concatenate outer <user-query>)
-      if (!text) {
-        var qtNodes = filterInnermostNodes(queryAllDeep(userEl, ".query-text"));
-        if (qtNodes.length > 0) {
-          var qtParts = [];
-          qtNodes.forEach(function(qt) {
-            var cleanClone = cloneWithoutHidden(qt);
-            var t = (cleanClone.innerText || cleanClone.textContent || "").trim();
-            if (t && !isBoilerplateText(t)) qtParts.push(t);
+      // Priority 1: Pick the FIRST non-empty visible .query-text container so sibling collapsed/expanded
+      // copies are never concatenated together. Inside it, prefer .query-text-line joined by newline.
+      var qtCandidates = filterTopLevelNodes(queryAllDeep(userEl, ".query-text")).filter(function(el) {
+        return !isVisuallyHiddenLive(el);
+      });
+      for (var qi = 0; qi < qtCandidates.length && !text; qi++) {
+        var qt = qtCandidates[qi];
+        var innerLines = filterInnermostNodes(queryAllDeep(qt, ".query-text-line"));
+        if (innerLines.length > 0) {
+          var lineTexts = [];
+          innerLines.forEach(function(ln) {
+            var t = extractVisibleTextLive(ln);
+            if (t && !isBoilerplateText(t)) lineTexts.push(t);
           });
-          text = qtParts.join("\n");
+          text = lineTexts.join("\n").trim();
+        } else {
+          text = extractVisibleTextLive(qt);
         }
       }
 
-      // Priority 3: clone userEl directly after stripping accessibility/hidden elements
+      // Priority 2: Direct innermost visible .query-text-line nodes
       if (!text) {
-        var fallbackClone = cloneWithoutHidden(userEl);
-        text = (fallbackClone.innerText || fallbackClone.textContent || "").trim();
+        var directLines = filterInnermostNodes(queryAllDeep(userEl, ".query-text-line"));
+        if (directLines.length > 0) {
+          var dTexts = [];
+          directLines.forEach(function(ln) {
+            var t = extractVisibleTextLive(ln);
+            if (t && !isBoilerplateText(t)) dTexts.push(t);
+          });
+          text = dTexts.join("\n").trim();
+        }
+      }
+
+      // Priority 3: Walk visible live DOM of userEl directly (skips sr-only / visually-hidden / buttons)
+      if (!text) {
+        text = extractVisibleTextLive(userEl);
       }
 
       text = cleanUserPromptString(text);
 
-      // Preserve any valid user-attached content images inside <user-query>
+      // Collect any valid user-uploaded images inside <user-query> or sibling file-preview containers
       var imgMdList = [];
-      var userImgs = queryAllDeep(userEl, "img");
-      userImgs.forEach(function(img) {
-        var mdImg = getImgMarkdown(img).trim();
-        if (mdImg && imgMdList.indexOf(mdImg) === -1) {
-          imgMdList.push(mdImg);
-        }
-      });
+      var collectImgsFrom = function(scope) {
+        if (!scope) return;
+        queryAllDeep(scope, "img").forEach(function(img) {
+          var mdImg = getImgMarkdown(img).trim();
+          if (mdImg && imgMdList.indexOf(mdImg) === -1) {
+            imgMdList.push(mdImg);
+          }
+        });
+      };
+      collectImgsFrom(userEl);
+      if (extraImageScope) {
+        queryAllDeep(extraImageScope, "user-query-file-preview, [class*='file-preview'], [class*='query-attachment']").forEach(collectImgsFrom);
+      }
 
       if (text && imgMdList.length) {
         return text + "\n\n" + imgMdList.join("\n\n");
@@ -862,7 +1191,7 @@ object ShareLinkExtractor {
       var mdRows = [];
       rows.forEach(function(tr, rIdx) {
         var cells = Array.prototype.slice.call(tr.querySelectorAll("th, td")).map(function(c) {
-          return (c.innerText || c.textContent || "").replace(/\s+/g, " ").replace(/\|/g, "\\|").trim();
+          return normalizeUnicodeJs(c.innerText || c.textContent || "").replace(/\s+/g, " ").replace(/\|/g, "\\|").trim();
         });
         if (!cells.length) return;
         mdRows.push("| " + cells.join(" | ") + " |");
@@ -909,6 +1238,16 @@ object ShareLinkExtractor {
 
         var tag = node.tagName.toLowerCase();
 
+        // Button: skip button label text, but preserve any valid content <img> wrapped inside clickable image buttons
+        if (tag === "button") {
+          var btnImgs = queryAllDeep(node, "img");
+          btnImgs.forEach(function(img) {
+            var imgMd = getImgMarkdown(img);
+            if (imgMd) out.push(imgMd);
+          });
+          return;
+        }
+
         // Content image (inlined Data URI or verified HTTPS fallback)
         if (tag === "img") {
           var imgMd = getImgMarkdown(node);
@@ -927,7 +1266,7 @@ object ShareLinkExtractor {
         if (tag === "pre") {
           var codeEl = node.querySelector("code") || node;
           var lang = findCodeLanguage(node, codeEl);
-          var codeText = (codeEl.innerText || codeEl.textContent || "").replace(/\n+$/, "");
+          var codeText = normalizeUnicodeJs(codeEl.innerText || codeEl.textContent || "").replace(/\n+$/, "");
           if (codeText.trim()) {
             out.push("\n```" + lang + "\n" + codeText + "\n```\n\n");
           }
@@ -1051,7 +1390,7 @@ object ShareLinkExtractor {
 
       walk(root);
 
-      var lines = out.join("").replace(/[ \t]+\n/g, "\n").split("\n");
+      var lines = normalizeUnicodeJs(out.join("")).replace(/[ \t]+\n/g, "\n").split("\n");
       var cleanedLines = lines.filter(function(line) {
         var trimmed = line.trim();
         if (!trimmed) return true;
@@ -1067,10 +1406,16 @@ object ShareLinkExtractor {
       var viewers = filterTopLevelNodes(queryAllDeep(document, "share-turn-viewer"));
       if (viewers.length > 0) {
         viewers.forEach(function(viewer) {
-          var qNodes = filterTopLevelNodes(queryAllDeep(viewer, "user-query, .query-text, [data-test-id='user-query'], [data-message-author-role='user']"));
-          var rNodes = filterTopLevelNodes(queryAllDeep(viewer, "model-response, message-content, .model-response-text, .markdown, [data-test-id='model-response'], [data-message-author-role='model']"));
-          qNodes.forEach(function(q) {
-            var md = extractUserTurnMarkdown(q);
+          var qNodes = filterTopLevelNodes(queryAllDeep(viewer, "user-query"));
+          if (qNodes.length === 0) {
+            qNodes = filterTopLevelNodes(queryAllDeep(viewer, ".query-text, [data-test-id='user-query'], [data-message-author-role='user']"));
+          }
+          var rNodes = filterTopLevelNodes(queryAllDeep(viewer, "model-response"));
+          if (rNodes.length === 0) {
+            rNodes = filterTopLevelNodes(queryAllDeep(viewer, "message-content, .model-response-text, .markdown, [data-test-id='model-response'], [data-message-author-role='model']"));
+          }
+          qNodes.forEach(function(q, idx) {
+            var md = extractUserTurnMarkdown(q, idx === 0 ? viewer : null);
             if (md && !isBoilerplateText(md)) turns.push({ role: "USER", markdown: md });
           });
           rNodes.forEach(function(r) {
@@ -1107,7 +1452,7 @@ object ShareLinkExtractor {
             testId === "user-query" ||
             cls.indexOf("query-text") !== -1;
 
-          var md = isUser ? extractUserTurnMarkdown(el) : nodeToMarkdown(el);
+          var md = isUser ? extractUserTurnMarkdown(el, null) : nodeToMarkdown(el);
           if (md && !isBoilerplateText(md)) {
             turns.push({ role: isUser ? "USER" : "MODEL", markdown: md });
           }
@@ -1140,25 +1485,28 @@ object ShareLinkExtractor {
     }
 
     function isGenericTitle(t) {
-      var s = String(t || "").trim();
+      var s = normalizeUnicodeJs(t).replace(/\s+/g, " ").trim();
       if (!s) return true;
-      if (/直接体验\s*Google\s*AI/i.test(s) || /体验\s*Google\s*AI/i.test(s)) return true;
-      if (/direct\s+access\s+to\s+Google\s+AI/i.test(s) || /Chat\s+with\s+Google\s+AI/i.test(s)) return true;
-      if (/^(?:Google\s+)?Gemini$/i.test(s)) return true;
+      if (/Google\s*AI/i.test(s)) return true;
+      if (/直接体验/i.test(s) || /体验\s*Google/i.test(s)) return true;
+      if (/^(?:Google\s+)?Gemini(?:\s*AI)?$/i.test(s)) return true;
       return false;
     }
 
     function extractTitle(turns) {
       var titleEl = document.querySelector("h1.share-title, .conversation-title, [data-test-id='conversation-title']");
       var rawTitle = titleEl ? (titleEl.textContent || "").trim() : (document.title || "");
-      var cleaned = rawTitle.replace(/\s*[-—–|]\s*(?:Google\s+)?Gemini\s*$/i, "").trim();
+      var cleaned = normalizeUnicodeJs(rawTitle)
+        .replace(/\s+/g, " ")
+        .replace(/\s*[-—–|]\s*(?:Google\s+)?Gemini\s*$/i, "")
+        .trim();
       if (!isGenericTitle(cleaned)) {
         return cleaned;
       }
       if (turns && turns.length) {
         for (var i = 0; i < turns.length; i++) {
           if (turns[i].role === "USER") {
-            var plain = String(turns[i].markdown || "")
+            var plain = normalizeUnicodeJs(turns[i].markdown || "")
               .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
               .replace(/\s+/g, " ")
               .trim();

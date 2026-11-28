@@ -210,4 +210,31 @@ class GeminiCardCoreTest {
     assertEquals("请帮我生成一张极简风格的山脉日出插画用于壁纸", doc.turns[0].blocks[0].rawMarkdown)
     assertTrue(doc.turns[1].blocks.any { it.rawMarkdown.contains("data:image/jpeg;base64,") })
   }
+
+  @Test
+  fun shareLinkExtractor_regression_exactScreenshotTitleAndUnicodePrompt() {
+    // Exact pattern from screenshot with invisible bidi markers and NBSP
+    val rawPrompt = "\u200E你说\u00A0笑点解析：\u00A0笑点解析："
+    assertEquals("笑点解析：", ShareLinkExtractor.cleanUserPromptText(rawPrompt))
+    assertEquals("笑点解析：", ShareLinkExtractor.cleanUserPromptText("你说 笑点解析： 笑点解析："))
+
+    val payload = """
+      {
+        "title": "Gemini - 直接体验\u00A0Google\u00A0AI\u00A0黑科技",
+        "turns": [
+          {"role": "USER", "markdown": "\u200B你说\u00A0笑点解析：\u00A0笑点解析："},
+          {"role": "MODEL", "markdown": "这张图借用经典的“智商正态分布图（IQ Bell Curve）”梗，调侃了当前国内开发者在使用海外 AI 编程工具时的荒诞现状。"}
+        ]
+      }
+    """.trimIndent()
+
+    val doc = ShareLinkExtractor.parseExtractedJson(
+      payloadJson = payload,
+      sourceUrl = "https://share.gemini.google/test",
+      fallbackTitle = "Gemini - 直接体验 Google AI 黑科技"
+    )
+    requireNotNull(doc)
+    assertEquals("笑点解析：", doc.title)
+    assertEquals("笑点解析：", doc.turns[0].blocks[0].rawMarkdown)
+  }
 }

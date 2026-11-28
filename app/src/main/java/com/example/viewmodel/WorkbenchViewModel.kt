@@ -349,17 +349,22 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
   fun applyExtractedDocument(doc: ChatDocument) {
     extractJob?.cancel()
-    extractJob = null
-    pushUndoSnapshot(_uiState.value.document)
-    _uiState.update {
-      it.copy(
-        document = doc,
-        isExtractingLink = false,
-        extractionError = null,
-        manualCopyUrl = null,
-        canUndo = undoStack.isNotEmpty(),
-        canRedo = redoStack.isNotEmpty(),
+    extractJob = viewModelScope.launch {
+      val resolved = ShareLinkExtractor.inlineRemoteImagesInDocument(
+        doc = doc,
+        refererUrl = doc.sourceUrl.orEmpty().ifBlank { "https://gemini.google.com/" },
       )
+      pushUndoSnapshot(_uiState.value.document)
+      _uiState.update {
+        it.copy(
+          document = resolved,
+          isExtractingLink = false,
+          extractionError = null,
+          manualCopyUrl = null,
+          canUndo = undoStack.isNotEmpty(),
+          canRedo = redoStack.isNotEmpty(),
+        )
+      }
     }
   }
 
