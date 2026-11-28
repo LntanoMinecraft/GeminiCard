@@ -1,0 +1,193 @@
+/* Offline KaTeX-compatible mathematical typesetting stylesheet */
+.katex {
+  font-family: "Times New Roman", "STIX Two Math", "Cambria Math", Georgia, serif;
+  font-size: 1.06em;
+  line-height: 1.25;
+  text-indent: 0;
+  font-variant-numeric: lining-nums;
+}
+
+.katex-display {
+  display: block;
+  margin: 0.75em 0;
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 6px 2px;
+}
+
+.katex-display > .katex {
+  display: inline-block;
+  font-size: 1.18em;
+}
+
+.katex-mathit {
+  font-style: italic;
+}
+
+.katex-mathrm {
+  font-style: normal;
+}
+
+.katex-mathbf {
+  font-style: normal;
+  font-weight: 700;
+}
+
+.katex-mathbb {
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.katex-mathcal {
+  font-style: italic;
+  font-family: Georgia, serif;
+}
+
+.katex-op {
+  padding: 0 0.16em;
+}
+
+.katex-rel {
+  padding: 0 0.24em;
+}
+
+.katex-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.16em;
+  font-size: 0.88em;
+  line-height: 1.15;
+}
+
+.katex-frac-num {
+  padding: 0 0.22em 0.1em 0.22em;
+  border-bottom: 1.25px solid currentColor;
+}
+
+.katex-frac-den {
+  padding: 0.12em 0.22em 0 0.22em;
+}
+
+.katex-sqrt {
+  display: inline-flex;
+  align-items: stretch;
+  vertical-align: middle;
+  margin: 0 0.08em;
+}
+
+.katex-sqrt-root {
+  font-size: 0.62em;
+  align-self: flex-start;
+  margin-right: -0.25em;
+  margin-top: -0.15em;
+}
+
+.katex-sqrt-sign {
+  font-size: 1.12em;
+  line-height: 1;
+  margin-right: 0.03em;
+}
+
+.katex-sqrt-body {
+  border-top: 1.2px solid currentColor;
+  padding: 0.08em 0.16em 0 0.12em;
+  line-height: 1.15;
+}
+
+.katex-sup,
+.katex-sub {
+  font-size: 0.72em;
+  line-height: 0;
+  position: relative;
+}
+
+.katex-sup {
+  vertical-align: 0.48em;
+}
+
+.katex-sub {
+  vertical-align: -0.24em;
+}
+
+.katex-subsup {
+  display: inline-flex;
+  flex-direction: column;
+  vertical-align: middle;
+  font-size: 0.68em;
+  line-height: 1.05;
+  margin-left: 0.06em;
+  text-align: left;
+}
+
+.katex-bigop {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.18em;
+  line-height: 1;
+}
+
+.katex-bigop-sym {
+  font-size: 1.45em;
+  line-height: 1.05;
+}
+
+.katex-bigop-lim {
+  font-size: 0.66em;
+  line-height: 1.15;
+}
+
+.katex-accent {
+  position: relative;
+  display: inline-block;
+}
+
+.katex-overline {
+  border-top: 1.15px solid currentColor;
+  padding-top: 0.06em;
+}
+
+.katex-underline {
+  border-bottom: 1.15px solid currentColor;
+  padding-bottom: 0.04em;
+}
+
+.katex-delim-wrap {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}
+
+.katex-delim {
+  font-size: 1.2em;
+  line-height: 1;
+  padding: 0 0.06em;
+}
+
+.katex-matrix {
+  display: inline-table;
+  vertical-align: middle;
+  border-collapse: collapse;
+  margin: 0 0.15em;
+}
+
+.katex-matrix td {
+  border: none !important;
+  padding: 0.14em 0.42em !important;
+  text-align: center !important;
+  background: transparent !important;
+}
+
+.katex-cases td {
+  text-align: left !important;
+}
+
+.katex-space-thin { display: inline-block; width: 0.18em; }
+.katex-space-med { display: inline-block; width: 0.28em; }
+.katex-space-quad { display: inline-block; width: 0.9em; }
+.katex-space-qquad { display: inline-block; width: 1.6em; }

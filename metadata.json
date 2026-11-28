@@ -1,0 +1,6 @@
+{
+  "name": "GeminiCard",
+  "description": "离线 Gemini 对话长图与金句卡片排版工具",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

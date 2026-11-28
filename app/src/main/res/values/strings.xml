@@ -1,0 +1,145 @@
+<resources>
+    <string name="app_name">GeminiCard</string>
+    <string name="app_tagline">离线对话长图与金句卡片排版工具</string>
+
+    <!-- Navigation -->
+    <string name="nav_workbench">工作台</string>
+    <string name="nav_style">样式</string>
+    <string name="nav_about">关于</string>
+
+    <!-- Workbench Top Bar & Actions -->
+    <string name="action_paste">粘贴</string>
+    <string name="action_import">导入</string>
+    <string name="action_clip">裁剪</string>
+    <string name="action_tap_clip_on">点选裁剪中</string>
+    <string name="action_tap_clip_off">点选裁剪</string>
+    <string name="action_undo">撤销</string>
+    <string name="action_redo">重做</string>
+    <string name="action_save">保存</string>
+    <string name="action_share">分享</string>
+    <string name="action_export">导出</string>
+    <string name="action_reset_clip">恢复全部</string>
+    <string name="action_back">返回</string>
+    <string name="action_close">关闭</string>
+    <string name="action_confirm">确认</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_copy_manual">内置页手动复制</string>
+    <string name="action_paste_clipboard">从剪贴板粘贴</string>
+
+    <!-- Import Dialog -->
+    <string name="import_dialog_title">导入对话内容</string>
+    <string name="import_title_label">卡片标题（可选）</string>
+    <string name="import_title_hint">Gemini 对话摘录</string>
+    <string name="import_content_label">Markdown 或分享链接</string>
+    <string name="import_content_hint">粘贴 Gemini 回复、多轮对话（使用 Q: / A: 或 --- 分隔）或 g.co/gemini/share 链接</string>
+    <string name="import_sample_demo">载入示例</string>
+    <string name="import_from_clipboard">读取剪贴板</string>
+    <string name="import_submit">生成预览</string>
+
+    <!-- Share Link Extraction & Fallback -->
+    <string name="extracting_share_link">正在解析分享链接…</string>
+    <string name="extract_failed_title">未能从分享页提取正文</string>
+    <string name="extract_failed_desc">请检查网络，或直接复制页面内容后从剪贴板导入。</string>
+    <string name="manual_browser_title">手动复制对话</string>
+    <string name="manual_browser_hint">在下方复制文本后，点击右上角导入剪贴板</string>
+
+    <!-- Layout & Quote Banner -->
+    <string name="layout_chat">对话长图</string>
+    <string name="layout_quote">金句卡片</string>
+    <string name="quote_suggestion_text">当前仅保留少量短句，可切换为金句卡片</string>
+    <string name="quote_suggestion_action">切换金句</string>
+    <string name="default_doc_title">Gemini 对话摘录</string>
+
+    <!-- Workbench Status & Hints -->
+    <string name="status_blocks_count">%1$d/%2$d 块</string>
+    <string name="status_pages_estimate">约 %1$d 页</string>
+    <string name="status_single_image">单张长图</string>
+    <string name="tap_clip_banner">点击卡片中的任意段落即可隐藏或恢复</string>
+    <string name="empty_title">暂无对话内容</string>
+    <string name="empty_subtitle">从 Gemini 分享链接至此，或粘贴 Markdown 开始排版</string>
+    <string name="clipboard_empty">剪贴板中没有文本内容</string>
+
+    <!-- Clip Editor Sheet -->
+    <string name="clip_sheet_title">三层精细裁剪</string>
+    <string name="clip_hide_user_turns">隐藏提问气泡</string>
+    <string name="clip_turn_user">提问</string>
+    <string name="clip_turn_model">回复</string>
+    <string name="clip_truncate_before">截断此前</string>
+    <string name="clip_truncate_after">截断此后</string>
+    <string name="clip_split_sentences">拆句</string>
+    <string name="clip_sentences_selected">已选 %1$d/%2$d 句</string>
+    <string name="clip_sentence_dialog_title">按句筛选</string>
+    <string name="clip_sentence_select_all">全选</string>
+    <string name="clip_sentence_clear">清空</string>
+    <string name="block_type_paragraph">段落</string>
+    <string name="block_type_code">代码</string>
+    <string name="block_type_math">公式</string>
+    <string name="block_type_table">表格</string>
+    <string name="block_type_list">列表</string>
+    <string name="block_type_quote">引用</string>
+
+    <!-- Export Feedback -->
+    <string name="export_working">正在合成无损 PNG…</string>
+    <string name="export_saved_single">已保存长图到 Pictures/GeminiCard</string>
+    <string name="export_saved_multi">已分页保存 %1$d 张图片到 Pictures/GeminiCard</string>
+    <string name="export_failed">导出失败：%1$s</string>
+    <string name="share_chooser_title">分享卡片图片</string>
+
+    <!-- Style & Appearance Screen -->
+    <string name="style_screen_title">样式与偏好</string>
+    <string name="section_card_style">卡片排版</string>
+    <string name="section_card_theme">卡片画布主题</string>
+    <string name="theme_m3_light">浅灰画布</string>
+    <string name="theme_m3_dark">深灰暗夜</string>
+    <string name="theme_paper">素白纸面</string>
+    <string name="theme_mono_dark">石墨深色</string>
+    <string name="setting_layout_mode">卡片模式</string>
+    <string name="setting_hide_user_turns">默认隐藏提问</string>
+    <string name="setting_hide_user_turns_desc">仅保留回复内容</string>
+    <string name="setting_omission_divider">显示省略折叠条</string>
+    <string name="setting_omission_divider_desc">隐藏中间段落时提示已省略段数</string>
+    <string name="setting_watermark">显示底部注脚</string>
+    <string name="setting_watermark_desc">默认关闭，保持画面克制</string>
+    <string name="setting_watermark_text">注脚文案</string>
+
+    <string name="section_export_params">导出规格</string>
+    <string name="setting_export_width">导出宽度</string>
+    <string name="setting_paginate_threshold">自动分页阈值</string>
+    <string name="threshold_8000">8000 px</string>
+    <string name="threshold_10000">10000 px</string>
+    <string name="threshold_14000">14000 px</string>
+    <string name="threshold_off">不分页</string>
+
+    <string name="section_appearance">应用外观</string>
+    <string name="setting_theme_mode">深浅色模式</string>
+    <string name="theme_mode_system">跟随系统</string>
+    <string name="theme_mode_light">浅色</string>
+    <string name="theme_mode_dark">深色</string>
+    <string name="setting_language">应用语言</string>
+    <string name="lang_system">跟随系统</string>
+    <string name="lang_zh">简体中文</string>
+    <string name="lang_en">English</string>
+    <string name="setting_dynamic_color">动态取色</string>
+    <string name="setting_dynamic_color_desc">跟随系统壁纸 Material You 配色</string>
+    <string name="setting_seed_palette">自定义主色盘</string>
+    <string name="entry_about_app">关于 GeminiCard</string>
+
+    <!-- About Screen -->
+    <string name="about_title">关于</string>
+    <string name="about_license_label">开源协议</string>
+    <string name="about_license_value">GPL-3.0</string>
+    <string name="about_github">项目主页（GitHub）</string>
+    <string name="about_github_subtitle">LntanoMinecraft/GeminiCard</string>
+    <string name="about_coolapk">开发者酷安</string>
+    <string name="about_coolapk_subtitle">coolapk.com/u/34054336</string>
+    <string name="about_open_link_failed">未找到可打开链接的应用</string>
+
+    <!-- Palette Names -->
+    <string name="palette_google_blue">晴空蓝</string>
+    <string name="palette_slate_indigo">静谧靛</string>
+    <string name="palette_sage_green">青苔绿</string>
+    <string name="palette_teal_mist">松石青</string>
+    <string name="palette_warm_amber">暖陶金</string>
+    <string name="palette_terracotta">赤陶红</string>
+    <string name="palette_graphite">中性灰</string>
+</resources>

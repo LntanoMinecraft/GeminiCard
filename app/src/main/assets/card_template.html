@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="stylesheet" href="https://local.geminicard/assets/vendor/katex.min.css" />
+  <link rel="stylesheet" href="https://local.geminicard/assets/card_theme.css" />
+  <script src="https://local.geminicard/assets/vendor/highlight.min.js"></script>
+  <script src="https://local.geminicard/assets/vendor/markdown-it.min.js"></script>
+  <script src="https://local.geminicard/assets/vendor/katex.min.js"></script>
+  <script src="https://local.geminicard/assets/vendor/auto-render.min.js"></script>
+</head>
+<body class="theme-m3-light">
+  <div id="card-root"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var md = window.markdownit({
+        highlight: function (code, lang) {
+          if (window.hljs) {
+            if (lang && window.hljs.getLanguage(lang)) {
+              return window.hljs.highlight(code, { language: lang }).value;
+            }
+            return window.hljs.highlightAuto(code).value;
+          }
+          return code.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        }
+      });
+
+      var state = {
+        lastPayload: null,
+        exportMode: false
+      };
+
+      function themeClass(preset) {
+        switch (preset) {
+          case "M3_DARK": return "theme-m3-dark";
+          case "PAPER": return "theme-paper";
+          case "MONO_DARK": return "theme-mono-dark";
+          default: return "theme-m3-light";
+        }
+      }
+
+      function applyTokens(tokensJson) {
+        try {
+          var tokens = typeof tokensJson === "string" ? JSON.parse(tokensJson) : tokensJson;
+          var root = document.documentElement;
+          Object.keys(tokens).forEach(function (key) {
+            root.style.setProperty(key, tokens[key]);
+          });
+        } catch (e) {
+          // Ignore malformed token map
+        }
+      }
+
+      function enableSystemGoogleSansFlex(enabled) {
+        if (!enabled) return;
+        if (document.getElementById("sys-gsf-font")) return;
+        var style = document.createElement("style");
+        style.id = "sys-gsf-font";
+        style.textContent = '@font-face { font-family: "Google Sans Flex"; src: url("https://local.geminicard/res/font/google_sans_flex.ttf") format("truetype"); font-weight: 100 900; font-style: normal; font-display: swap; }';
+        document.head.appendChild(style);
+      }
+
+      function createOmissionEl(omittedIds, templateText) {
+        var div = document.createElement("div");
+        div.className = "omission-divider measure-block";
+        div.setAttribute("data-omitted-ids", JSON.stringify(omittedIds));
+        div.textContent = templateText.replace("{count}", String(omittedIds.length));
+        div.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          if (window.AndroidBridge && window.AndroidBridge.onRestoreOmitted) {
+            window.AndroidBridge.onRestoreOmitted(JSON.stringify(omittedIds));
+          }
+        });
+        return div;
+      }
+
+      function createBlockEl(block, tapClipMode) {
+        var el = document.createElement("div");
+        el.className = "content-block measure-block";
+        el.setAttribute("data-block-id", block.id);
+        el.setAttribute("data-block-type", block.type);
+        el.innerHTML = md.render(block.renderedMarkdown || "");
+
+        if (window.renderMathInElement) {
+          window.renderMathInElement(el);
+        }
+
+        el.addEventListener("click", function (ev) {
+          if (!tapClipMode) return;
+          ev.stopPropagation();
+          if (window.AndroidBridge && window.AndroidBridge.onBlockTapped) {
+            window.AndroidBridge.onBlockTapped(block.id);
+          }
+        });
+
+        return el;
+      }
+
+      function measureAndNotify(requestId) {
+        var finish = function () {
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+              var root = document.getElementById("card-root");
+              var rootRect = root.getBoundingClientRect();
+              var blocks = [];
+              var nodes = root.querySelectorAll(".measure-block");
+              for (var i = 0; i < nodes.length; i++) {
+                var r = nodes[i].getBoundingClientRect();
+                blocks.push({
+                  id: nodes[i].getAttribute("data-block-id") || ("omit_" + i),
+                  topPx: Math.max(0, Math.round(r.top - rootRect.top)),
+                  bottomPx: Math.max(0, Math.round(r.bottom - rootRect.top))
+                });
+              }
+              var payload = {
+                requestId: requestId || 0,
+                contentWidthPx: Math.round(root.scrollWidth || rootRect.width),
+                contentHeightPx: Math.round(root.scrollHeight || rootRect.height),
+                blocks: blocks
+              };
+              if (window.AndroidBridge && window.AndroidBridge.onRenderReady) {
+                window.AndroidBridge.onRenderReady(JSON.stringify(payload));
+              }
+            });
+          });
+        };
+
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(finish, finish);
+        } else {
+          finish();
+        }
+      }
+
+      function renderCard(payloadJson) {
+        var data = typeof payloadJson === "string" ? JSON.parse(payloadJson) : payloadJson;
+        state.lastPayload = data;
+
+        var config = data.config || {};
+        var labels = data.labels || {};
+        var tapClipMode = !!data.tapClipMode && !state.exportMode;
+
+        document.body.className = themeClass(config.theme) +
+          (tapClipMode ? " tap-clip-mode" : "") +
+          (state.exportMode ? " export-mode" : "");
+
+        var root = document.getElementById("card-root");
+        root.innerHTML = "";
+
+        var sheet = document.createElement("div");
+        sheet.className = "card-sheet " + (config.layout === "QUOTE" ? "layout-quote" : "layout-chat");
+
+        var visibleBlocks = [];
+        var turns = data.turns || [];
+
+        if (config.layout === "QUOTE") {
+          var mark = document.createElement("div");
+          mark.className = "quote-mark";
+          mark.textContent = "\u201C";
+          sheet.appendChild(mark);
+
+          var quoteBody = document.createElement("div");
+          quoteBody.className = "quote-body";
+
+          turns.forEach(function (turn) {
+            if (!turn.included) return;
+            if (config.hideUserTurns && turn.role === "USER") return;
+            (turn.blocks || []).forEach(function (block) {
+              if (!block.included) return;
+              visibleBlocks.push(block);
+              quoteBody.appendChild(createBlockEl(block, tapClipMode));
+            });
+          });
+
+          if (visibleBlocks.length === 0) {
+            var emptyQ = document.createElement("div");
+            emptyQ.className = "empty-card-state";
+            emptyQ.textContent = labels.emptyCard || "";
+            quoteBody.appendChild(emptyQ);
+          }
+
+          sheet.appendChild(quoteBody);
+
+          var divider = document.createElement("div");
+          divider.className = "quote-divider";
+          sheet.appendChild(divider);
+
+          var meta = document.createElement("div");
+          meta.className = "quote-meta";
+          var leftMeta = document.createElement("span");
+          leftMeta.textContent = config.showWatermark && config.watermarkText
+            ? config.watermarkText
+            : (data.title || "");
+          var rightMeta = document.createElement("span");
+          rightMeta.textContent = data.createdAtText || "";
+          meta.appendChild(leftMeta);
+          meta.appendChild(rightMeta);
+          sheet.appendChild(meta);
+        } else {
+          // CHAT layout
+          var header = document.createElement("div");
+          header.className = "card-header measure-block";
+          header.setAttribute("data-block-id", "__header__");
+
+          var titleEl = document.createElement("h1");
+          titleEl.className = "card-title";
+          titleEl.textContent = data.title || "";
+          var dateEl = document.createElement("span");
+          dateEl.className = "card-date";
+          dateEl.textContent = data.createdAtText || "";
+          header.appendChild(titleEl);
+          header.appendChild(dateEl);
+          sheet.appendChild(header);
+
+          var container = document.createElement("div");
+          container.className = "turns-container";
+
+          var anyVisible = false;
+          var omissionTemplate = labels.omissionTemplate || "\u00B7\u00B7\u00B7 \u5DF2\u7701\u7565 {count} \u6BB5 \u00B7\u00B7\u00B7";
+
+          turns.forEach(function (turn) {
+            if (!turn.included) return;
+            if (config.hideUserTurns && turn.role === "USER") return;
+
+            var blocks = turn.blocks || [];
+            var hasIncluded = blocks.some(function (b) { return b.included; });
+            if (!hasIncluded) return;
+            anyVisible = true;
+
+            var turnEl = document.createElement("div");
+            turnEl.className = turn.role === "USER" ? "turn-group turn-user-card" : "turn-group";
+
+            if (turn.role === "USER") {
+              var uLabel = document.createElement("div");
+              uLabel.className = "turn-role-label";
+              uLabel.textContent = labels.userRole || "PROMPT";
+              turnEl.appendChild(uLabel);
+            } else {
+              var mHeader = document.createElement("div");
+              mHeader.className = "turn-model-header";
+              var dot = document.createElement("span");
+              dot.className = "role-dot";
+              var mLabel = document.createElement("span");
+              mLabel.className = "turn-role-label";
+              mLabel.style.marginBottom = "0";
+              mLabel.textContent = labels.modelRole || "GEMINI";
+              mHeader.appendChild(dot);
+              mHeader.appendChild(mLabel);
+              turnEl.appendChild(mHeader);
+            }
+
+            var firstInc = -1;
+            var lastInc = -1;
+            for (var idx = 0; idx < blocks.length; idx++) {
+              if (blocks[idx].included) {
+                if (firstInc === -1) firstInc = idx;
+                lastInc = idx;
+              }
+            }
+
+            var hiddenRun = [];
+            var flushOmission = function () {
+              if (hiddenRun.length > 0 && config.showOmissionDivider) {
+                turnEl.appendChild(createOmissionEl(hiddenRun.slice(), omissionTemplate));
+              }
+              hiddenRun = [];
+            };
+
+            for (var bi = firstInc; bi <= lastInc; bi++) {
+              var b = blocks[bi];
+              if (b.included) {
+                flushOmission();
+                turnEl.appendChild(createBlockEl(b, tapClipMode));
+              } else {
+                hiddenRun.push(b.id);
+              }
+            }
+
+            container.appendChild(turnEl);
+          });
+
+          if (!anyVisible) {
+            var emptyChat = document.createElement("div");
+            emptyChat.className = "empty-card-state";
+            emptyChat.textContent = labels.emptyCard || "";
+            container.appendChild(emptyChat);
+          }
+
+          sheet.appendChild(container);
+
+          if (config.showWatermark) {
+            var footer = document.createElement("div");
+            footer.className = "card-footer measure-block";
+            footer.setAttribute("data-block-id", "__footer__");
+            var fLeft = document.createElement("span");
+            fLeft.textContent = config.watermarkText || "Gemini";
+            var fRight = document.createElement("span");
+            fRight.textContent = data.createdAtText || "";
+            footer.appendChild(fLeft);
+            footer.appendChild(fRight);
+            sheet.appendChild(footer);
+          }
+        }
+
+        root.appendChild(sheet);
+        measureAndNotify(data.requestId || 0);
+      }
+
+      function setExportMode(enabled, requestId) {
+        state.exportMode = !!enabled;
+        if (state.lastPayload) {
+          state.lastPayload.requestId = requestId || 0;
+          renderCard(state.lastPayload);
+        }
+      }
+
+      window.GeminiCardRenderer = {
+        applyTokens: applyTokens,
+        enableSystemGoogleSansFlex: enableSystemGoogleSansFlex,
+        renderCard: renderCard,
+        setExportMode: setExportMode,
+        measureNow: measureAndNotify
+      };
+    })();
+  </script>
+</body>
+</html>
