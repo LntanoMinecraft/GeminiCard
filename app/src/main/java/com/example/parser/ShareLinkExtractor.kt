@@ -62,8 +62,10 @@ object ShareLinkExtractor {
 
   private val INVISIBLE_CHARS_REGEX = Regex("""[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]""")
   private val UNICODE_HSPACE_REGEX = Regex("""[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]""")
+  // Only strip Gemini's injected accessibility label when strictly separated by a colon or whitespace/newline
+  // so genuine user prompts like "你说的对" / "你说得有道理" / "你说，..." are never altered.
   private val USER_SAY_PREFIX_REGEX = Regex(
-    """^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)\s*[:：]?\s*""",
+    """^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)(?:\s*[:：]\s*|\s+)""",
     RegexOption.IGNORE_CASE,
   )
   private val STANDALONE_USER_SAY_LINE_REGEX = Regex(
@@ -132,12 +134,14 @@ object ShareLinkExtractor {
       ""
     }.trim()
 
-    val filteredLines = textOnly
-      .split("\n")
-      .map { it.trim() }
-      .filterNot { STANDALONE_USER_SAY_LINE_REGEX.matches(it) }
-      .joinToString("\n")
-      .trim()
+    val rawLines = textOnly.split("\n").map { it.trim() }
+    val nonEmptyLines = rawLines.filter { it.isNotEmpty() }
+    val hasNonLabelLine = nonEmptyLines.any { !STANDALONE_USER_SAY_LINE_REGEX.matches(it) }
+    val filteredLines = if (hasNonLabelLine) {
+      rawLines.filterNot { STANDALONE_USER_SAY_LINE_REGEX.matches(it) }.joinToString("\n").trim()
+    } else {
+      textOnly
+    }
 
     var cleaned = filteredLines
     repeat(3) {
@@ -890,13 +894,15 @@ object ShareLinkExtractor {
     function cleanUserPromptString(raw) {
       var s = normalizeUnicodeJs(raw).trim();
       var standaloneRe = /^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)\s*[:：]?\s*$/i;
-      var prefixRe = /^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)\s*[:：]?\s*/i;
+      // Only strip Gemini's injected accessibility label when strictly separated by colon or whitespace/newline
+      // so user sentences like "你说的对" / "你说得有道理" are preserved verbatim.
+      var prefixRe = /^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)(?:\s*[:：]\s*|\s+)/i;
 
-      s = s.split("\n")
-        .map(function(l) { return l.trim(); })
-        .filter(function(l) { return !standaloneRe.test(l); })
-        .join("\n")
-        .trim();
+      var rawLines = s.split("\n").map(function(l) { return l.trim(); });
+      var hasNonLabel = rawLines.some(function(l) { return l.length > 0 && !standaloneRe.test(l); });
+      if (hasNonLabel) {
+        s = rawLines.filter(function(l) { return !standaloneRe.test(l); }).join("\n").trim();
+      }
 
       for (var pass = 0; pass < 3; pass++) {
         var before = s;

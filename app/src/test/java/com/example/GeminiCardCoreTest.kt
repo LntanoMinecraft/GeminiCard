@@ -237,4 +237,23 @@ class GeminiCardCoreTest {
     assertEquals("笑点解析：", doc.title)
     assertEquals("笑点解析：", doc.turns[0].blocks[0].rawMarkdown)
   }
+
+  @Test
+  fun shareLinkExtractor_preservesGenuineUserPromptsStartingWithYouSaidChinese() {
+    // Genuine user sentences starting with "你说" must NEVER be stripped
+    assertEquals("你说的对", ShareLinkExtractor.cleanUserPromptText("你说的对"))
+    assertEquals("你说得很有道理，请继续展开", ShareLinkExtractor.cleanUserPromptText("你说得很有道理，请继续展开"))
+    assertEquals("你说，这个方案可行吗？", ShareLinkExtractor.cleanUserPromptText("你说，这个方案可行吗？"))
+    assertEquals("你说", ShareLinkExtractor.cleanUserPromptText("你说"))
+
+    // If Gemini injected an accessibility label before "你说的对", only the injected label is removed
+    assertEquals("你说的对", ShareLinkExtractor.cleanUserPromptText("你说\n你说的对"))
+    assertEquals("你说的对", ShareLinkExtractor.cleanUserPromptText("你说 你说的对"))
+    assertEquals("你说的对", ShareLinkExtractor.cleanUserPromptText("你说\n你说的对\n你说的对"))
+
+    // Manual Markdown parsing also preserves user's own "你说的对" verbatim
+    val manualDoc = MarkdownBlockParser.parseMarkdown("Q: 你说的对\nA: 感谢认可。")
+    assertEquals(Role.USER, manualDoc.turns[0].role)
+    assertEquals("你说的对", manualDoc.turns[0].blocks[0].rawMarkdown)
+  }
 }

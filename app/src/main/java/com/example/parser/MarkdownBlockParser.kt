@@ -13,7 +13,7 @@ import java.util.UUID
 object MarkdownBlockParser {
 
   private val USER_PREFIX = Regex(
-    """^\s*(?:(?:Q|Question|User|Prompt|问|提问|我)\s*[:：]|(?:你说|You\s+said)(?:\s*[:：]|\s+|$))\s*(.*)$""",
+    """^\s*(?:Q|Question|User|Prompt|问|提问|我|你说|You\s+said)\s*[:：]\s*(.*)$""",
     RegexOption.IGNORE_CASE,
   )
   private val MODEL_PREFIX = Regex("""^\s*(?:A|Answer|Gemini|Model|Assistant|答|回复)\s*[:：]\s*(.*)$""", RegexOption.IGNORE_CASE)
@@ -34,11 +34,7 @@ object MarkdownBlockParser {
     val normalized = ShareLinkExtractor.normalizeUnicodeText(rawInput).trim()
     val rawTurns = splitIntoRawTurns(normalized)
     val sanitizedTurns = rawTurns.mapNotNull { (role, content) ->
-      val cleaned = if (role == Role.USER) {
-        ShareLinkExtractor.cleanUserPromptText(content)
-      } else {
-        content.trim()
-      }
+      val cleaned = content.trim()
       if (cleaned.isBlank()) null else role to cleaned
     }
     val turns = sanitizedTurns.mapIndexedNotNull { index, (role, content) ->
