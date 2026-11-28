@@ -123,6 +123,8 @@
     <string name="lang_en">English</string>
     <string name="setting_dynamic_color">动态取色</string>
     <string name="setting_dynamic_color_desc">跟随系统壁纸 Material You 配色</string>
+    <string name="setting_haptic_feedback">触感反馈</string>
+    <string name="setting_haptic_feedback_desc">操作按钮与裁剪切换时提供轻触反馈</string>
     <string name="setting_seed_palette">自定义主色盘</string>
     <string name="entry_about_app">关于 GeminiCard</string>
 

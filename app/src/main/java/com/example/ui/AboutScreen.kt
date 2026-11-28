@@ -69,6 +69,7 @@ fun AboutScreen(
   }
 
   val context = LocalContext.current
+  val haptics = LocalAppHaptics.current
   val openLinkFailedMsg = stringResource(R.string.about_open_link_failed)
   val bottomClearance = if (hasBottomPillBar) 108.dp else 20.dp
 
@@ -97,7 +98,10 @@ fun AboutScreen(
           },
           navigationIcon = {
             IconButton(
-              onClick = onBack,
+              onClick = {
+                haptics.click()
+                onBack()
+              },
               modifier = Modifier.testTag("about_back_button"),
             ) {
               Icon(
@@ -181,7 +185,13 @@ fun AboutScreen(
             title = stringResource(R.string.about_github),
             subtitle = stringResource(R.string.about_github_subtitle),
             testTag = "about_github_link",
-            onClick = { openExternalUrl(context, GITHUB_REPO_URL, openLinkFailedMsg, onLinkOpenFailed) },
+            onClick = {
+              haptics.click()
+              openExternalUrl(context, GITHUB_REPO_URL, openLinkFailedMsg) { msg ->
+                haptics.reject()
+                onLinkOpenFailed(msg)
+              }
+            },
           )
           HorizontalDivider(
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.14f),
@@ -192,7 +202,13 @@ fun AboutScreen(
             title = stringResource(R.string.about_coolapk),
             subtitle = stringResource(R.string.about_coolapk_subtitle),
             testTag = "about_coolapk_link",
-            onClick = { openExternalUrl(context, COOLAPK_PROFILE_URL, openLinkFailedMsg, onLinkOpenFailed) },
+            onClick = {
+              haptics.click()
+              openExternalUrl(context, COOLAPK_PROFILE_URL, openLinkFailedMsg) { msg ->
+                haptics.reject()
+                onLinkOpenFailed(msg)
+              }
+            },
           )
         }
       }

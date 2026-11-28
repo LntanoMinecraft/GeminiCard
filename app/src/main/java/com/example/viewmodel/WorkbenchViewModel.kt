@@ -21,12 +21,20 @@ import com.example.parser.ShareLinkExtractor
 import com.example.renderer.CardHtmlBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
+
+enum class HapticSignal {
+  CONFIRM,
+  REJECT,
+}
 
 data class ShareExtractError(
   val url: String,
@@ -65,6 +73,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     )
   )
   val uiState: StateFlow<WorkbenchUiState> = _uiState.asStateFlow()
+
+  private val _hapticSignals = MutableSharedFlow<HapticSignal>(extraBufferCapacity = 4)
+  val hapticSignals: SharedFlow<HapticSignal> = _hapticSignals.asSharedFlow()
 
   init {
     viewModelScope.launch {
@@ -329,6 +340,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 canRedo = redoStack.isNotEmpty(),
               )
             }
+            _hapticSignals.tryEmit(HapticSignal.CONFIRM)
           }
           is ShareExtractResult.Failed -> {
             _uiState.update {
@@ -338,6 +350,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 manualCopyUrl = result.url,
               )
             }
+            _hapticSignals.tryEmit(HapticSignal.REJECT)
           }
         }
       } catch (e: CancellationException) {
@@ -365,6 +378,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
           canRedo = redoStack.isNotEmpty(),
         )
       }
+      _hapticSignals.tryEmit(HapticSignal.CONFIRM)
     }
   }
 
@@ -437,6 +451,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
   }
   fun setThemeMode(mode: ThemeMode) = updateConfig { it.copy(themeMode = mode) }
   fun setAppLanguage(language: AppLanguage) = updateConfig { it.copy(language = language) }
+  fun setEnableHaptics(enabled: Boolean) = updateConfig { it.copy(enableHaptics = enabled) }
 
   // ---- Export & Share ----
 
@@ -462,10 +477,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         MediaShareHelper.saveToGallery(context, files)
         val msg = if (files.size <= 1) savedSingleMessage else savedMultiFormatter(files.size)
         _uiState.update { it.copy(isExporting = false, statusMessage = msg) }
+        _hapticSignals.tryEmit(HapticSignal.CONFIRM)
       } catch (e: Exception) {
         _uiState.update {
           it.copy(isExporting = false, statusMessage = failedFormatter(e.message ?: "Error"))
         }
+        _hapticSignals.tryEmit(HapticSignal.REJECT)
       }
     }
   }
@@ -490,10 +507,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         )
         MediaShareHelper.launchShareSheet(context, files, chooserTitle)
         _uiState.update { it.copy(isExporting = false) }
+        _hapticSignals.tryEmit(HapticSignal.CONFIRM)
       } catch (e: Exception) {
         _uiState.update {
           it.copy(isExporting = false, statusMessage = failedFormatter(e.message ?: "Error"))
         }
+        _hapticSignals.tryEmit(HapticSignal.REJECT)
       }
     }
   }

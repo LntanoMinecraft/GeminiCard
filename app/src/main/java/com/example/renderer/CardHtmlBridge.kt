@@ -71,6 +71,7 @@ object CardHtmlBridge {
     private val onRenderReadyCallback: (RenderMetrics) -> Unit,
     private val onBlockTappedCallback: (String) -> Unit = {},
     private val onRestoreOmittedCallback: (List<String>) -> Unit = {},
+    private val onHapticCallback: (String) -> Unit = {},
   ) {
     @JavascriptInterface
     fun onRenderReady(payloadJson: String) {
@@ -90,6 +91,11 @@ object CardHtmlBridge {
       if (ids.isNotEmpty()) {
         onRestoreOmittedCallback(ids)
       }
+    }
+
+    @JavascriptInterface
+    fun onHaptic(type: String) {
+      onHapticCallback(type)
     }
   }
 

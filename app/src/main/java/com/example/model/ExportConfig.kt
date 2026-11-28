@@ -30,6 +30,7 @@ data class ExportConfig(
   val autoPaginateThresholdPx: Int = 10000,
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
   val language: AppLanguage = AppLanguage.SYSTEM,
+  val enableHaptics: Boolean = true,
 )
 
 @Serializable

@@ -123,6 +123,8 @@
     <string name="lang_en">English</string>
     <string name="setting_dynamic_color">Dynamic color</string>
     <string name="setting_dynamic_color_desc">Match system Material You wallpaper</string>
+    <string name="setting_haptic_feedback">Haptic feedback</string>
+    <string name="setting_haptic_feedback_desc">Light tactile feedback for actions and clipping</string>
     <string name="setting_seed_palette">Accent palette</string>
     <string name="entry_about_app">About GeminiCard</string>
 

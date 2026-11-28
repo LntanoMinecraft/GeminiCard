@@ -67,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,6 +100,8 @@ fun WorkbenchScreen(
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val haptics = LocalAppHaptics.current
+  val latestHaptics by rememberUpdatedState(haptics)
   val colorScheme = MaterialTheme.colorScheme
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -205,7 +208,10 @@ fun WorkbenchScreen(
         )
 
         IconButton(
-          onClick = { showImportDialog = true },
+          onClick = {
+            haptics.click()
+            showImportDialog = true
+          },
           modifier = Modifier.testTag("workbench_import_button"),
         ) {
           Icon(
@@ -215,7 +221,10 @@ fun WorkbenchScreen(
         }
 
         IconButton(
-          onClick = viewModel::undo,
+          onClick = {
+            haptics.click()
+            viewModel.undo()
+          },
           enabled = uiState.canUndo,
           modifier = Modifier.testTag("workbench_undo_button"),
         ) {
@@ -226,7 +235,10 @@ fun WorkbenchScreen(
         }
 
         IconButton(
-          onClick = { showClipSheet = true },
+          onClick = {
+            haptics.click()
+            showClipSheet = true
+          },
           modifier = Modifier.testTag("workbench_clip_sheet_button"),
         ) {
           Icon(
@@ -237,6 +249,7 @@ fun WorkbenchScreen(
 
         IconButton(
           onClick = {
+            haptics.click()
             viewModel.exportAndSave(
               context = context,
               tokensJson = tokensJson,
@@ -264,6 +277,7 @@ fun WorkbenchScreen(
 
         IconButton(
           onClick = {
+            haptics.click()
             viewModel.exportAndShare(
               context = context,
               tokensJson = tokensJson,
@@ -296,6 +310,7 @@ fun WorkbenchScreen(
             selected = isQuote,
             testTag = "chip_layout_toggle",
             onClick = {
+              haptics.tick()
               viewModel.setCardLayout(if (isQuote) CardLayout.CHAT else CardLayout.QUOTE)
             },
           )
@@ -309,7 +324,10 @@ fun WorkbenchScreen(
             icon = Icons.Outlined.TouchApp,
             selected = uiState.tapClipMode,
             testTag = "chip_tap_clip",
-            onClick = viewModel::toggleTapClipMode,
+            onClick = {
+              haptics.tick()
+              viewModel.toggleTapClipMode()
+            },
           )
         }
 
@@ -319,7 +337,10 @@ fun WorkbenchScreen(
             icon = Icons.Outlined.ContentCut,
             selected = visibleBlocks < totalBlocks,
             testTag = "chip_block_count",
-            onClick = { showClipSheet = true },
+            onClick = {
+              haptics.tick()
+              showClipSheet = true
+            },
           )
         }
 
@@ -405,8 +426,10 @@ fun WorkbenchScreen(
                 onClick = {
                   val text = readClipboardText(context)
                   if (text.isNullOrBlank()) {
+                    haptics.reject()
                     viewModel.showMessage(clipboardEmptyMsg)
                   } else {
+                    haptics.click()
                     viewModel.importMarkdown(text, defaultDocTitle)
                   }
                 },
@@ -421,7 +444,10 @@ fun WorkbenchScreen(
                 Text(stringResource(R.string.action_paste_clipboard))
               }
               FilledTonalButton(
-                onClick = { viewModel.openManualCopyBrowser(error.url) },
+                onClick = {
+                  haptics.click()
+                  viewModel.openManualCopyBrowser(error.url)
+                },
                 colors = ButtonDefaults.filledTonalButtonColors(
                   containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                   contentColor = MaterialTheme.colorScheme.onSurface,
@@ -481,7 +507,10 @@ fun WorkbenchScreen(
               modifier = Modifier.weight(1f),
             )
             TextButton(
-              onClick = { viewModel.setCardLayout(CardLayout.QUOTE) },
+              onClick = {
+                haptics.tick()
+                viewModel.setCardLayout(CardLayout.QUOTE)
+              },
               modifier = Modifier.testTag("quote_suggestion_button"),
             ) {
               Text(stringResource(R.string.quote_suggestion_action))
@@ -518,10 +547,19 @@ fun WorkbenchScreen(
                   mainHandler.post { viewModel.onRenderMetrics(metrics) }
                 },
                 onBlockTappedCallback = { blockId ->
-                  mainHandler.post { viewModel.toggleBlock(blockId) }
+                  mainHandler.post {
+                    viewModel.toggleBlock(blockId)
+                  }
                 },
                 onRestoreOmittedCallback = { ids ->
-                  mainHandler.post { viewModel.restoreBlocks(ids) }
+                  mainHandler.post {
+                    viewModel.restoreBlocks(ids)
+                  }
+                },
+                onHapticCallback = { type ->
+                  mainHandler.post {
+                    latestHaptics.dispatch(type)
+                  }
                 },
               )
               addJavascriptInterface(bridge, "AndroidBridge")
@@ -542,14 +580,19 @@ fun WorkbenchScreen(
       initialTitle = uiState.document.title,
       onReadClipboard = { readClipboardText(context) },
       onLoadSample = {
+        haptics.click()
         viewModel.loadSampleDocument(isEnglish = isEnglish)
         showImportDialog = false
       },
       onImport = { title, content ->
+        haptics.click()
         viewModel.importMarkdown(content, title.ifBlank { defaultDocTitle })
         showImportDialog = false
       },
-      onEmptyClipboard = { viewModel.showMessage(clipboardEmptyMsg) },
+      onEmptyClipboard = {
+        haptics.reject()
+        viewModel.showMessage(clipboardEmptyMsg)
+      },
       onDismiss = { showImportDialog = false },
     )
   }
@@ -579,8 +622,10 @@ fun WorkbenchScreen(
       onImportClipboard = {
         val text = readClipboardText(context)
         if (text.isNullOrBlank()) {
+          haptics.reject()
           viewModel.showMessage(clipboardEmptyMsg)
         } else {
+          haptics.click()
           viewModel.importMarkdown(text, defaultDocTitle)
           viewModel.closeManualCopyBrowser()
         }
@@ -784,6 +829,8 @@ private fun VisualShareExtractorSheet(
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val haptics = LocalAppHaptics.current
+  val latestHaptics by rememberUpdatedState(haptics)
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
   var sheetWebView by remember { mutableStateOf<WebView?>(null) }
   var localHint by remember { mutableStateOf<String?>(null) }
@@ -859,6 +906,7 @@ private fun VisualShareExtractorSheet(
                   if (doc != null) {
                     onExtracted(doc)
                   } else {
+                    latestHaptics.reject()
                     localHint = noContentHint
                   }
                 }
@@ -867,6 +915,7 @@ private fun VisualShareExtractorSheet(
                 mainHandler.post {
                   mainHandler.removeCallbacksAndMessages(null)
                   isRunningManualExtract = false
+                  latestHaptics.reject()
                   localHint = noContentHint
                 }
               },
@@ -898,12 +947,14 @@ private fun VisualShareExtractorSheet(
       FilledTonalButton(
         onClick = {
           val wv = sheetWebView ?: return@FilledTonalButton
+          haptics.click()
           isRunningManualExtract = true
           localHint = null
           mainHandler.removeCallbacksAndMessages(null)
           mainHandler.postDelayed({
             if (isRunningManualExtract) {
               isRunningManualExtract = false
+              latestHaptics.reject()
               localHint = noContentHint
             }
           }, 7_000L)

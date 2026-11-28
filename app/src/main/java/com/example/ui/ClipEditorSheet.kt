@@ -73,6 +73,7 @@ fun ClipEditorSheet(
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val haptics = LocalAppHaptics.current
   var sentenceEditingBlock by remember { mutableStateOf<ContentBlock?>(null) }
 
   ModalBottomSheet(
@@ -98,7 +99,10 @@ fun ClipEditorSheet(
           color = MaterialTheme.colorScheme.onSurface,
         )
         TextButton(
-          onClick = onRestoreAll,
+          onClick = {
+            haptics.click()
+            onRestoreAll()
+          },
           modifier = Modifier.testTag("clip_restore_all_button"),
         ) {
           Icon(
@@ -132,7 +136,10 @@ fun ClipEditorSheet(
           )
           Switch(
             checked = hideUserTurns,
-            onCheckedChange = onToggleHideUserTurns,
+            onCheckedChange = { checked ->
+              haptics.toggle(checked)
+              onToggleHideUserTurns(checked)
+            },
             modifier = Modifier.testTag("clip_hide_user_turns_switch"),
           )
         }
@@ -193,7 +200,10 @@ fun ClipEditorSheet(
                 Switch(
                   checked = turn.included && !turnSuppressed,
                   enabled = !turnSuppressed,
-                  onCheckedChange = { onToggleTurn(turn.id) },
+                  onCheckedChange = { checked ->
+                    haptics.toggle(checked)
+                    onToggleTurn(turn.id)
+                  },
                 )
               }
 
@@ -208,10 +218,22 @@ fun ClipEditorSheet(
                   }
                   BlockClipRow(
                     block = block,
-                    onToggle = { onToggleBlock(block.id) },
-                    onTruncateBefore = { onTruncateBefore(block.id) },
-                    onTruncateAfter = { onTruncateAfter(block.id) },
-                    onSplitSentences = { sentenceEditingBlock = block },
+                    onToggle = {
+                      haptics.click()
+                      onToggleBlock(block.id)
+                    },
+                    onTruncateBefore = {
+                      haptics.click()
+                      onTruncateBefore(block.id)
+                    },
+                    onTruncateAfter = {
+                      haptics.click()
+                      onTruncateAfter(block.id)
+                    },
+                    onSplitSentences = {
+                      haptics.tick()
+                      sentenceEditingBlock = block
+                    },
                   )
                 }
               }
@@ -380,6 +402,7 @@ private fun SentenceSelectorDialog(
   onApply: (List<Int>?) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val haptics = LocalAppHaptics.current
   val sentences = remember(block.rawMarkdown) { SentenceSplitter.split(block.rawMarkdown) }
   val selected = remember(block.id, block.selectedSentences) {
     mutableStateListOf<Int>().apply {
@@ -402,12 +425,16 @@ private fun SentenceSelectorDialog(
         )
         Row {
           TextButton(onClick = {
+            haptics.tick()
             selected.clear()
             selected.addAll(sentences.indices)
           }) {
             Text(stringResource(R.string.clip_sentence_select_all))
           }
-          TextButton(onClick = { selected.clear() }) {
+          TextButton(onClick = {
+            haptics.tick()
+            selected.clear()
+          }) {
             Text(stringResource(R.string.clip_sentence_clear))
           }
         }
@@ -431,6 +458,7 @@ private fun SentenceSelectorDialog(
               .fillMaxWidth()
               .clip(RoundedCornerShape(14.dp))
               .clickable {
+                haptics.tick()
                 if (isChecked) selected.remove(idx) else selected.add(idx)
               },
           ) {
@@ -441,6 +469,7 @@ private fun SentenceSelectorDialog(
               Checkbox(
                 checked = isChecked,
                 onCheckedChange = { checked ->
+                  haptics.tick()
                   if (checked && idx !in selected) selected.add(idx)
                   else if (!checked) selected.remove(idx)
                 },
@@ -459,6 +488,7 @@ private fun SentenceSelectorDialog(
     confirmButton = {
       FilledTonalButton(
         onClick = {
+          haptics.click()
           val normalized = selected.distinct().sorted()
           val result = if (normalized.size == sentences.size) null else normalized
           onApply(result)

@@ -44,17 +44,21 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -63,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.viewmodel.HapticSignal
 import com.example.viewmodel.WorkbenchViewModel
 
 enum class AppDestination(
@@ -102,7 +107,18 @@ fun AppNavShell(
   onLanguageApplied: () -> Unit,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val appHaptics = rememberAppHaptics(enabled = uiState.config.enableHaptics)
+  val latestHaptics by rememberUpdatedState(appHaptics)
   var currentDestination by rememberSaveable { mutableStateOf(AppDestination.WORKBENCH) }
+
+  LaunchedEffect(viewModel) {
+    viewModel.hapticSignals.collect { signal ->
+      when (signal) {
+        HapticSignal.CONFIRM -> latestHaptics.confirm()
+        HapticSignal.REJECT -> latestHaptics.reject()
+      }
+    }
+  }
 
   LaunchedEffect(uiState.workbenchFocusTick) {
     if (uiState.workbenchFocusTick > 0L) {
@@ -117,81 +133,93 @@ fun AppNavShell(
     viewModel.clearMessage()
   }
 
-  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-    val useNavRail = maxWidth >= 600.dp
+  CompositionLocalProvider(LocalAppHaptics provides appHaptics) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+      val useNavRail = maxWidth >= 600.dp
 
-    if (useNavRail) {
-      Row(
-        modifier = Modifier
-          .fillMaxSize()
-          .background(MaterialTheme.colorScheme.surface)
-      ) {
-        NavigationRail(
-          containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-          modifier = Modifier.fillMaxHeight(),
+      if (useNavRail) {
+        Row(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
         ) {
-          Spacer(modifier = Modifier.height(16.dp))
-          AppDestination.entries.forEach { dest ->
-            val selected = dest == currentDestination
-            NavigationRailItem(
-              selected = selected,
-              onClick = { currentDestination = dest },
-              icon = {
-                Icon(
-                  imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                  contentDescription = stringResource(dest.labelRes),
-                )
-              },
-              label = { Text(text = stringResource(dest.labelRes)) },
-              modifier = Modifier.testTag(dest.testTag),
+          NavigationRail(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxHeight(),
+          ) {
+            Spacer(modifier = Modifier.height(16.dp))
+            AppDestination.entries.forEach { dest ->
+              val selected = dest == currentDestination
+              NavigationRailItem(
+                selected = selected,
+                onClick = {
+                  if (dest != currentDestination) {
+                    appHaptics.tick()
+                    currentDestination = dest
+                  }
+                },
+                icon = {
+                  Icon(
+                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                    contentDescription = stringResource(dest.labelRes),
+                  )
+                },
+                label = { Text(text = stringResource(dest.labelRes)) },
+                modifier = Modifier.testTag(dest.testTag),
+              )
+            }
+          }
+
+          Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            DestinationContent(
+              destination = currentDestination,
+              viewModel = viewModel,
+              hasBottomPillBar = false,
+              onLanguageApplied = onLanguageApplied,
+            )
+            SnackbarHost(
+              hostState = snackbarHostState,
+              modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp),
             )
           }
         }
+      } else {
+        Scaffold(
+          containerColor = MaterialTheme.colorScheme.surface,
+          snackbarHost = {
+            SnackbarHost(
+              hostState = snackbarHostState,
+              modifier = Modifier
+                .navigationBarsPadding()
+                .padding(bottom = 88.dp),
+            )
+          },
+        ) { _ ->
+          Box(modifier = Modifier.fillMaxSize()) {
+            DestinationContent(
+              destination = currentDestination,
+              viewModel = viewModel,
+              hasBottomPillBar = true,
+              onLanguageApplied = onLanguageApplied,
+            )
 
-        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-          DestinationContent(
-            destination = currentDestination,
-            viewModel = viewModel,
-            hasBottomPillBar = false,
-            onLanguageApplied = onLanguageApplied,
-          )
-          SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-              .align(Alignment.BottomCenter)
-              .navigationBarsPadding()
-              .padding(bottom = 16.dp),
-          )
-        }
-      }
-    } else {
-      Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
-        snackbarHost = {
-          SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-              .navigationBarsPadding()
-              .padding(bottom = 84.dp),
-          )
-        },
-      ) { _ ->
-        Box(modifier = Modifier.fillMaxSize()) {
-          DestinationContent(
-            destination = currentDestination,
-            viewModel = viewModel,
-            hasBottomPillBar = true,
-            onLanguageApplied = onLanguageApplied,
-          )
-
-          ExpandingFloatingPillNavBar(
-            currentDestination = currentDestination,
-            onSelect = { currentDestination = it },
-            modifier = Modifier
-              .align(Alignment.BottomCenter)
-              .navigationBarsPadding()
-              .padding(bottom = 12.dp),
-          )
+            ExpandingFloatingPillNavBar(
+              currentDestination = currentDestination,
+              onSelect = { dest ->
+                if (dest != currentDestination) {
+                  appHaptics.tick()
+                  currentDestination = dest
+                }
+              },
+              modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp),
+            )
+          }
         }
       }
     }
@@ -235,22 +263,44 @@ fun ExpandingFloatingPillNavBar(
   onSelect: (AppDestination) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+  // Android RenderNode scales spot shadow by ~0.19 and ambient by ~0.04 internally,
+  // so 0.38f / 0.52f at 8.dp renders a softly visible, clean floating shadow (~10% peak opacity)
+  // without the harsh dark-gray edge of default alpha=1f.
+  val ambientShadowColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.38f)
+  val spotShadowColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.52f)
+  val pillShadowElevation = if (isDarkTheme) 0.dp else 8.dp
+
   Surface(
     modifier = modifier
       .testTag("floating_pill_nav_bar")
-      .animateContentSize(
-        animationSpec = spring(
-          dampingRatio = 0.62f,
-          stiffness = 380f,
-        )
+      .then(
+        if (pillShadowElevation > 0.dp) {
+          Modifier.shadow(
+            elevation = pillShadowElevation,
+            shape = CircleShape,
+            clip = false,
+            ambientColor = ambientShadowColor,
+            spotColor = spotShadowColor,
+          )
+        } else {
+          Modifier
+        }
       ),
     shape = CircleShape,
     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    tonalElevation = 4.dp,
-    shadowElevation = 6.dp,
+    tonalElevation = 0.dp,
+    shadowElevation = 0.dp,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+      modifier = Modifier
+        .animateContentSize(
+          animationSpec = spring(
+            dampingRatio = 0.62f,
+            stiffness = 380f,
+          )
+        )
+        .padding(horizontal = 8.dp, vertical = 6.dp),
       horizontalArrangement = Arrangement.spacedBy(4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {

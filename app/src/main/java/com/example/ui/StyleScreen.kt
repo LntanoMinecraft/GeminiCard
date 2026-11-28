@@ -372,6 +372,23 @@ fun StyleScreen(
               testTag = "switch_dynamic_color",
             )
 
+            val haptics = LocalAppHaptics.current
+            SettingsToggleRow(
+              title = stringResource(R.string.setting_haptic_feedback),
+              subtitle = stringResource(R.string.setting_haptic_feedback_desc),
+              checked = config.enableHaptics,
+              onCheckedChange = { enabled ->
+                if (enabled) {
+                  haptics.toggle(checked = true, force = true)
+                } else {
+                  haptics.toggle(checked = false)
+                }
+                viewModel.setEnableHaptics(enabled)
+              },
+              testTag = "switch_haptic_feedback",
+              triggerDefaultHaptic = false,
+            )
+
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
@@ -434,6 +451,7 @@ private fun <T> BorderlessSegmentedPill(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       options.forEach { option ->
+        val haptics = LocalAppHaptics.current
         val selected = option.value == selectedValue
         val bgColor by animateColorAsState(
           targetValue = if (selected) {
@@ -457,7 +475,10 @@ private fun <T> BorderlessSegmentedPill(
             .weight(1f)
             .clip(CircleShape)
             .background(bgColor)
-            .clickable(role = Role.RadioButton, onClick = { onSelect(option.value) })
+            .clickable(role = Role.RadioButton, onClick = {
+              if (!selected) haptics.tick()
+              onSelect(option.value)
+            })
             .padding(vertical = 10.dp, horizontal = 8.dp)
             .testTag(option.testTag),
           contentAlignment = Alignment.Center,
@@ -504,12 +525,16 @@ private fun BorderlessTonalPillChip(
     label = "tonalChipFg",
   )
 
+  val haptics = LocalAppHaptics.current
   Surface(
     shape = CircleShape,
     color = bgColor,
     modifier = Modifier
       .clip(CircleShape)
-      .clickable(role = Role.RadioButton, onClick = onClick)
+      .clickable(role = Role.RadioButton, onClick = {
+        if (!selected) haptics.tick()
+        onClick()
+      })
       .testTag(testTag),
   ) {
     Text(
@@ -541,11 +566,18 @@ private fun SettingsToggleRow(
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
   testTag: String,
+  triggerDefaultHaptic: Boolean = true,
 ) {
+  val haptics = LocalAppHaptics.current
+  val handleToggle: (Boolean) -> Unit = { next ->
+    if (triggerDefaultHaptic) haptics.toggle(next)
+    onCheckedChange(next)
+  }
+
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .clickable { onCheckedChange(!checked) }
+      .clickable { handleToggle(!checked) }
       .padding(horizontal = 18.dp, vertical = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -565,7 +597,7 @@ private fun SettingsToggleRow(
     Spacer(modifier = Modifier.width(12.dp))
     Switch(
       checked = checked,
-      onCheckedChange = onCheckedChange,
+      onCheckedChange = handleToggle,
       modifier = Modifier.testTag(testTag),
     )
   }
@@ -602,13 +634,17 @@ private fun ThemePresetSwatchCard(
     label = "themeCheckScale",
   )
 
+  val haptics = LocalAppHaptics.current
   Surface(
     shape = RoundedCornerShape(18.dp),
     color = cardBg,
     modifier = Modifier
       .width(106.dp)
       .clip(RoundedCornerShape(18.dp))
-      .clickable(onClick = onClick)
+      .clickable {
+        if (!selected) haptics.tick()
+        onClick()
+      }
       .testTag("card_theme_${preset.name.lowercase()}"),
   ) {
     Column(
@@ -711,13 +747,17 @@ private fun PaletteCircleSwatch(
     label = "swatchHalo",
   )
 
+  val haptics = LocalAppHaptics.current
   Box(
     modifier = Modifier
       .size(48.dp)
       .semantics { contentDescription = label }
       .clip(CircleShape)
       .background(haloColor)
-      .clickable(role = Role.RadioButton, onClick = onClick)
+      .clickable(role = Role.RadioButton, onClick = {
+        if (!selected) haptics.tick()
+        onClick()
+      })
       .padding(5.dp),
     contentAlignment = Alignment.Center,
   ) {

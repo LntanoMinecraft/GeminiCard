@@ -72,6 +72,9 @@
         div.textContent = templateText.replace("{count}", String(omittedIds.length));
         div.addEventListener("click", function (ev) {
           ev.stopPropagation();
+          if (window.AndroidBridge && window.AndroidBridge.onHaptic) {
+            window.AndroidBridge.onHaptic("click");
+          }
           if (window.AndroidBridge && window.AndroidBridge.onRestoreOmitted) {
             window.AndroidBridge.onRestoreOmitted(JSON.stringify(omittedIds));
           }
@@ -93,6 +96,9 @@
         el.addEventListener("click", function (ev) {
           if (!tapClipMode) return;
           ev.stopPropagation();
+          if (window.AndroidBridge && window.AndroidBridge.onHaptic) {
+            window.AndroidBridge.onHaptic("click");
+          }
           if (window.AndroidBridge && window.AndroidBridge.onBlockTapped) {
             window.AndroidBridge.onBlockTapped(block.id);
           }

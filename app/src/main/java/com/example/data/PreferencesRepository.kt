@@ -37,6 +37,7 @@ class PreferencesRepository(private val context: Context) {
     val AUTO_PAGINATE_THRESHOLD_PX = intPreferencesKey("auto_paginate_threshold_px")
     val THEME_MODE = stringPreferencesKey("theme_mode")
     val APP_LANGUAGE = stringPreferencesKey("app_language")
+    val ENABLE_HAPTICS = booleanPreferencesKey("enable_haptics")
   }
 
   val configFlow: Flow<ExportConfig> = context.geminiCardDataStore.data
@@ -62,6 +63,7 @@ class PreferencesRepository(private val context: Context) {
           ?: ThemeMode.SYSTEM,
         language = prefs[Keys.APP_LANGUAGE]?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
           ?: AppLanguage.SYSTEM,
+        enableHaptics = prefs[Keys.ENABLE_HAPTICS] ?: true,
       )
     }
 
@@ -83,6 +85,7 @@ class PreferencesRepository(private val context: Context) {
       prefs[Keys.AUTO_PAGINATE_THRESHOLD_PX] = config.autoPaginateThresholdPx
       prefs[Keys.THEME_MODE] = config.themeMode.name
       prefs[Keys.APP_LANGUAGE] = config.language.name
+      prefs[Keys.ENABLE_HAPTICS] = config.enableHaptics
     }
   }
 }
