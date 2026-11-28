@@ -298,6 +298,12 @@ body.tap-clip-mode .content-block:active {
   overflow-wrap: break-word;
 }
 
+.content-block li > ul,
+.content-block li > ol {
+  margin: 0.25em 0 0.2em 0;
+  padding-left: 1.35em;
+}
+
 .content-block blockquote {
   margin: 0.35em 0;
   padding: 10px 14px;

@@ -281,4 +281,31 @@ class GeminiCardCoreTest {
     assertEquals(Role.USER, manualDoc.turns[0].role)
     assertEquals("你说的对", manualDoc.turns[0].blocks[0].rawMarkdown)
   }
+
+  @Test
+  fun markdownParser_preservesOrderedListNumbersAcrossBlocks() {
+    val md = """
+      A: 识别步骤如下：
+
+      1. 先看尾标布局
+         - 居中大众标
+      2. 再看尾灯造型
+
+      ```text
+      Santana 2013-2021
+      ```
+
+      3. 最后看后保险杠特征
+    """.trimIndent()
+
+    val doc = MarkdownBlockParser.parseMarkdown(md)
+    val blocks = doc.turns[0].blocks
+    assertEquals(
+      listOf(BlockType.PARAGRAPH, BlockType.LIST, BlockType.CODE, BlockType.LIST),
+      blocks.map { it.type }
+    )
+    assertTrue(blocks[1].rawMarkdown.startsWith("1. 先看尾标布局"))
+    assertTrue(blocks[1].rawMarkdown.contains("2. 再看尾灯造型"))
+    assertTrue(blocks[3].rawMarkdown.startsWith("3. 最后看后保险杠特征"))
+  }
 }
