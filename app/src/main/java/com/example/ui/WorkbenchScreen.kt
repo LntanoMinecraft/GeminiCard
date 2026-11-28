@@ -6,6 +6,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
@@ -83,6 +85,7 @@ import com.example.R
 import com.example.model.CardLayout
 import com.example.model.isShortQuoteCandidate
 import com.example.model.visibleBlockStats
+import com.example.parser.ShareLinkExtractor
 import com.example.renderer.CardHtmlBridge
 import com.example.renderer.ThemeTokenMapper
 import com.example.viewmodel.WorkbenchViewModel
@@ -710,7 +713,13 @@ private fun ImportContentDialog(
           FilledTonalButton(
             onClick = {
               val clip = onReadClipboard()
-              if (clip.isNullOrBlank()) onEmptyClipboard() else rawText = clip
+              if (clip.isNullOrBlank()) {
+                onEmptyClipboard()
+              } else if (ShareLinkExtractor.extractStandaloneShareUrl(clip) != null) {
+                onImport(title, clip)
+              } else {
+                rawText = clip
+              }
             },
             colors = ButtonDefaults.filledTonalButtonColors(
               containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -823,7 +832,19 @@ private fun ManualCopyBrowserSheet(
           WebView(ctx).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            webViewClient = WebViewClient()
+            val defaultUa = settings.userAgentString.orEmpty()
+            if (defaultUa.isNotBlank()) {
+              settings.userAgentString = defaultUa.replace("; wv", "").replace("Version/4.0 ", "")
+            }
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(this, true)
+            webViewClient = object : WebViewClient() {
+              override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?,
+              ): Boolean = false
+            }
             loadUrl(url)
           }
         },

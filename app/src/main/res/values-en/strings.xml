@@ -31,7 +31,7 @@
     <string name="import_title_label">Card title (optional)</string>
     <string name="import_title_hint">Gemini Excerpt</string>
     <string name="import_content_label">Markdown or share link</string>
-    <string name="import_content_hint">Paste Gemini reply, multi-turn text (Q: / A: or ---), or g.co/gemini/share URL</string>
+    <string name="import_content_hint">Paste Gemini reply, multi-turn text (Q: / A: or ---), or share.gemini.google / g.co/gemini/share URL</string>
     <string name="import_sample_demo">Load sample</string>
     <string name="import_from_clipboard">Clipboard</string>
     <string name="import_submit">Preview</string>
@@ -128,10 +128,10 @@
     <string name="about_title">About</string>
     <string name="about_license_label">License</string>
     <string name="about_license_value">GPL-3.0</string>
-    <string name="about_github">GitHub Repository</string>
+    <string name="about_github">GitHub</string>
     <string name="about_github_subtitle">LntanoMinecraft/GeminiCard</string>
-    <string name="about_coolapk">Developer CoolApk</string>
-    <string name="about_coolapk_subtitle">coolapk.com/u/34054336</string>
+    <string name="about_coolapk">CoolApk</string>
+    <string name="about_coolapk_subtitle">Developer profile</string>
     <string name="about_open_link_failed">No app found to open link</string>
 
     <!-- Palette Names -->

@@ -256,8 +256,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
   fun importMarkdown(rawText: String, title: String) {
     val trimmed = rawText.trim()
     if (trimmed.isEmpty()) return
-    val shareUrl = ShareLinkExtractor.extractShareUrl(trimmed)
-    if (shareUrl != null && trimmed.length <= shareUrl.length + 40) {
+    val shareUrl = ShareLinkExtractor.extractStandaloneShareUrl(trimmed)
+    if (shareUrl != null) {
       extractShareLink(shareUrl, fallbackTitle = title)
       return
     }

@@ -100,6 +100,132 @@
         return el;
       }
 
+      function weightedTextLength(text) {
+        var s = String(text || "").replace(/\s+/g, " ").trim();
+        var len = 0;
+        for (var i = 0; i < s.length; i++) {
+          var code = s.charCodeAt(i);
+          if (
+            (code >= 0x4E00 && code <= 0x9FFF) ||
+            (code >= 0x3400 && code <= 0x4DBF) ||
+            (code >= 0x3000 && code <= 0x303F) ||
+            (code >= 0xFF00 && code <= 0xFFEF)
+          ) {
+            len += 1.6;
+          } else {
+            len += 1.0;
+          }
+        }
+        return Math.max(len, 1);
+      }
+
+      function computeNormalizedColumnWidths(weights, minPct, maxPct) {
+        var n = weights.length;
+        if (n === 0) return [];
+        if (n === 1) return [100];
+
+        var safeMin = Math.min(minPct, Math.floor(100 / n));
+        var safeMax = Math.max(maxPct, Math.ceil(100 / n));
+        var totalW = weights.reduce(function (a, b) { return a + b; }, 0) || n;
+        var pcts = weights.map(function (w) { return (w / totalW) * 100; });
+        var locked = new Array(n).fill(false);
+
+        for (var iter = 0; iter < n + 2; iter++) {
+          var changed = false;
+          var lockedSum = 0;
+          var freeSum = 0;
+
+          for (var i = 0; i < n; i++) {
+            if (!locked[i]) {
+              if (pcts[i] < safeMin) {
+                pcts[i] = safeMin;
+                locked[i] = true;
+                changed = true;
+              } else if (pcts[i] > safeMax) {
+                pcts[i] = safeMax;
+                locked[i] = true;
+                changed = true;
+              }
+            }
+          }
+
+          for (var j = 0; j < n; j++) {
+            if (locked[j]) lockedSum += pcts[j];
+            else freeSum += pcts[j];
+          }
+
+          var remaining = 100 - lockedSum;
+          if (freeSum > 0 && Math.abs(remaining - freeSum) > 0.001) {
+            for (var k = 0; k < n; k++) {
+              if (!locked[k]) {
+                pcts[k] = (pcts[k] / freeSum) * remaining;
+              }
+            }
+          } else if (!changed) {
+            break;
+          }
+        }
+
+        // Guarantee strict sum === 100.00%
+        var rounded = pcts.map(function (p) { return Math.round(p * 100) / 100; });
+        var sum = rounded.reduce(function (a, b) { return a + b; }, 0);
+        rounded[n - 1] = Math.round((rounded[n - 1] + (100 - sum)) * 100) / 100;
+        return rounded;
+      }
+
+      function fitTablesToCard(container) {
+        if (!container) return;
+        var tables = container.querySelectorAll("table:not(.katex-matrix)");
+        Array.prototype.forEach.call(tables, function (table) {
+          var rows = Array.prototype.slice.call(table.querySelectorAll("tr"));
+          if (!rows.length) return;
+
+          var colCount = 0;
+          rows.forEach(function (tr) {
+            var c = tr.querySelectorAll("th, td").length;
+            if (c > colCount) colCount = c;
+          });
+          if (colCount <= 0) return;
+
+          if (colCount >= 4) {
+            table.classList.add("table-dense");
+          } else {
+            table.classList.remove("table-dense");
+          }
+
+          var colLengths = [];
+          for (var c = 0; c < colCount; c++) colLengths.push([]);
+
+          rows.forEach(function (tr) {
+            var cells = tr.querySelectorAll("th, td");
+            for (var c = 0; c < cells.length; c++) {
+              colLengths[c].push(weightedTextLength(cells[c].innerText || cells[c].textContent || ""));
+            }
+          });
+
+          var weights = colLengths.map(function (arr) {
+            if (!arr.length) return 4;
+            var sorted = arr.slice().sort(function (a, b) { return a - b; });
+            var p75 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75))];
+            var avg = sorted.reduce(function (a, b) { return a + b; }, 0) / sorted.length;
+            return Math.max(3, Math.sqrt(avg * 0.55 + p75 * 0.45) * 4);
+          });
+
+          var widths = computeNormalizedColumnWidths(weights, 12, 42);
+
+          var oldColgroup = table.querySelector("colgroup");
+          if (oldColgroup) oldColgroup.parentNode.removeChild(oldColgroup);
+
+          var colgroup = document.createElement("colgroup");
+          widths.forEach(function (pct) {
+            var col = document.createElement("col");
+            col.style.width = pct.toFixed(2) + "%";
+            colgroup.appendChild(col);
+          });
+          table.insertBefore(colgroup, table.firstChild);
+        });
+      }
+
       function measureAndNotify(requestId) {
         var finish = function () {
           requestAnimationFrame(function () {
@@ -307,6 +433,7 @@
         }
 
         root.appendChild(sheet);
+        fitTablesToCard(root);
         measureAndNotify(data.requestId || 0);
       }
 

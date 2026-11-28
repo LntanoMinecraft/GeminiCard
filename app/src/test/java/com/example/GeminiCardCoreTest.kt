@@ -104,6 +104,14 @@ class GeminiCardCoreTest {
   @Test
   fun shareLinkExtractor_detectsGeminiShareUrls() {
     assertEquals(
+      "https://share.gemini.google/abc123XYZ",
+      ShareLinkExtractor.extractShareUrl("来看看这段对话 https://share.gemini.google/abc123XYZ。")
+    )
+    assertEquals(
+      "https://share.gemini.google/abc123XYZ",
+      ShareLinkExtractor.extractStandaloneShareUrl("https://share.gemini.google/abc123XYZ")
+    )
+    assertEquals(
       "https://g.co/gemini/share/abc123XYZ",
       ShareLinkExtractor.extractShareUrl("看看这个对话 https://g.co/gemini/share/abc123XYZ")
     )

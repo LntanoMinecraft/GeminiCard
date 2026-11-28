@@ -31,7 +31,7 @@
     <string name="import_title_label">卡片标题（可选）</string>
     <string name="import_title_hint">Gemini 对话摘录</string>
     <string name="import_content_label">Markdown 或分享链接</string>
-    <string name="import_content_hint">粘贴 Gemini 回复、多轮对话（使用 Q: / A: 或 --- 分隔）或 g.co/gemini/share 链接</string>
+    <string name="import_content_hint">粘贴 Gemini 回复、多轮对话（Q: / A: 或 ---）或 share.gemini.google / g.co/gemini/share 链接</string>
     <string name="import_sample_demo">载入示例</string>
     <string name="import_from_clipboard">读取剪贴板</string>
     <string name="import_submit">生成预览</string>
@@ -128,10 +128,10 @@
     <string name="about_title">关于</string>
     <string name="about_license_label">开源协议</string>
     <string name="about_license_value">GPL-3.0</string>
-    <string name="about_github">项目主页（GitHub）</string>
+    <string name="about_github">GitHub</string>
     <string name="about_github_subtitle">LntanoMinecraft/GeminiCard</string>
-    <string name="about_coolapk">开发者酷安</string>
-    <string name="about_coolapk_subtitle">coolapk.com/u/34054336</string>
+    <string name="about_coolapk">酷安</string>
+    <string name="about_coolapk_subtitle">开发者主页</string>
     <string name="about_open_link_failed">未找到可打开链接的应用</string>
 
     <!-- Palette Names -->

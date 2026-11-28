@@ -103,7 +103,6 @@ fun AppNavShell(
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   var currentDestination by rememberSaveable { mutableStateOf(AppDestination.WORKBENCH) }
-  var aboutOpenedAsSubpage by rememberSaveable { mutableStateOf(false) }
 
   val snackbarHostState = remember { SnackbarHostState() }
   LaunchedEffect(uiState.statusMessage) {
@@ -115,14 +114,7 @@ fun AppNavShell(
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val useNavRail = maxWidth >= 600.dp
 
-    if (aboutOpenedAsSubpage) {
-      AboutScreen(
-        showTopBackBar = true,
-        hasBottomPillBar = false,
-        onBack = { aboutOpenedAsSubpage = false },
-        onLinkOpenFailed = { viewModel.showMessage(it) },
-      )
-    } else if (useNavRail) {
+    if (useNavRail) {
       Row(
         modifier = Modifier
           .fillMaxSize()
@@ -155,7 +147,6 @@ fun AppNavShell(
             destination = currentDestination,
             viewModel = viewModel,
             hasBottomPillBar = false,
-            onOpenAboutSubpage = { aboutOpenedAsSubpage = true },
             onLanguageApplied = onLanguageApplied,
           )
           SnackbarHost(
@@ -184,7 +175,6 @@ fun AppNavShell(
             destination = currentDestination,
             viewModel = viewModel,
             hasBottomPillBar = true,
-            onOpenAboutSubpage = { aboutOpenedAsSubpage = true },
             onLanguageApplied = onLanguageApplied,
           )
 
@@ -207,7 +197,6 @@ private fun DestinationContent(
   destination: AppDestination,
   viewModel: WorkbenchViewModel,
   hasBottomPillBar: Boolean,
-  onOpenAboutSubpage: () -> Unit,
   onLanguageApplied: () -> Unit,
 ) {
   when (destination) {
@@ -218,7 +207,6 @@ private fun DestinationContent(
     AppDestination.STYLE -> StyleScreen(
       viewModel = viewModel,
       hasBottomPillBar = hasBottomPillBar,
-      onOpenAboutSubpage = onOpenAboutSubpage,
       onLanguageApplied = onLanguageApplied,
     )
     AppDestination.ABOUT -> AboutScreen(

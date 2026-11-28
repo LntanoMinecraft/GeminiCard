@@ -382,31 +382,42 @@ body.tap-clip-mode .content-block:active {
 .hljs-literal { color: var(--hljs-literal); }
 .hljs-built_in { color: var(--hljs-type); }
 
-/* Borderless tonal tables keeping only ultra-faint row hairlines */
+/* Borderless tonal tables strictly fitted to card width with zero horizontal clipping */
 .table-wrap {
   width: 100%;
-  overflow-x: auto;
+  overflow: hidden;
   border: none;
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--code-bg);
 }
 
 .content-block table {
   width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   border: none;
-  font-size: 0.88rem;
-  line-height: 1.5;
 }
 
 .content-block th,
 .content-block td {
-  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  padding: 9px 8px;
   border: none;
   border-bottom: 1px solid var(--table-row-line);
   text-align: left;
   vertical-align: top;
-  overflow-wrap: break-word;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.content-block table.table-dense th,
+.content-block table.table-dense td {
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 7px 6px;
 }
 
 .content-block tr:last-child td {
