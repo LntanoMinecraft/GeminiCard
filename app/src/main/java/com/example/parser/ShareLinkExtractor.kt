@@ -72,7 +72,7 @@ object ShareLinkExtractor {
     """^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)\s*[:：]?\s*$""",
     RegexOption.IGNORE_CASE,
   )
-  private val DUPLICATE_WITH_SPACE_REGEX = Regex("""^([\s\S]+?)\s+\1$""")
+  private val DUPLICATE_WITH_SPACE_REGEX = Regex("""^([\s\S]{2,}?)(?:\s+\1)+$""")
   private val MARKDOWN_IMAGE_REGEX = Regex("""!\[[^\]]*]\(([^)]+)\)""")
   private val GENERIC_TITLE_REGEX = Regex(
     """^(?:google\s+)?gemini(?:\s*[-—–|·:]\s*.*)?$""",
@@ -91,6 +91,7 @@ object ShareLinkExtractor {
   private data class ExtractedTurn(
     val role: String,
     val markdown: String,
+    val fromQueryContainer: Boolean = false,
   )
 
   fun normalizeUnicodeText(input: String): String {
@@ -120,11 +121,15 @@ object ShareLinkExtractor {
 
   /**
    * Strips invisible Unicode/bidi chars, normalizes non-breaking/fullwidth spaces,
-   * removes accessibility prefixes ("你说" / "You said"), and collapses exact duplicated
-   * prompt text (e.g. `A + whitespace + A`, `A + A`, or duplicated line blocks)
-   * while preserving attached markdown images.
+   * optionally removes Gemini's injected accessibility speaker prefix ("你说" / "You said")
+   * when falling back outside `.query-text`, and collapses exact duplicated prompt text
+   * (e.g. `A + whitespace + A`, `A + A + A`, `A + A`, or duplicated line blocks)
+   * while preserving attached markdown images and genuine user prompts like "你说的对".
    */
-  fun cleanUserPromptText(raw: String): String {
+  fun cleanUserPromptText(
+    raw: String,
+    stripInjectedSpeakerLabel: Boolean = true,
+  ): String {
     val normalized = normalizeUnicodeText(raw).trim()
     if (normalized.isEmpty()) return ""
 
@@ -134,21 +139,24 @@ object ShareLinkExtractor {
       ""
     }.trim()
 
-    val rawLines = textOnly.split("\n").map { it.trim() }
-    val nonEmptyLines = rawLines.filter { it.isNotEmpty() }
-    val hasNonLabelLine = nonEmptyLines.any { !STANDALONE_USER_SAY_LINE_REGEX.matches(it) }
-    val filteredLines = if (hasNonLabelLine) {
-      rawLines.filterNot { STANDALONE_USER_SAY_LINE_REGEX.matches(it) }.joinToString("\n").trim()
+    var cleaned = if (stripInjectedSpeakerLabel) {
+      val rawLines = textOnly.split("\n").map { it.trim() }
+      val nonEmptyLines = rawLines.filter { it.isNotEmpty() }
+      val hasNonLabelLine = nonEmptyLines.any { !STANDALONE_USER_SAY_LINE_REGEX.matches(it) }
+      if (hasNonLabelLine) {
+        rawLines.filterNot { STANDALONE_USER_SAY_LINE_REGEX.matches(it) }.joinToString("\n").trim()
+      } else {
+        textOnly
+      }
     } else {
       textOnly
     }
 
-    var cleaned = filteredLines
     repeat(3) {
       val step1 = collapseDuplicateString(cleaned)
-      val step2 = stripUserPrefix(step1)
+      val step2 = if (stripInjectedSpeakerLabel) stripUserPrefix(step1) else step1
       val step3 = collapseDuplicateString(step2)
-      val step4 = stripUserPrefix(step3)
+      val step4 = if (stripInjectedSpeakerLabel) stripUserPrefix(step3) else step3
       if (step4 == cleaned) return@repeat
       cleaned = step4
     }
@@ -175,23 +183,36 @@ object ShareLinkExtractor {
     val trimmed = input.trim()
     if (trimmed.length < 2) return trimmed
 
-    // Case 1: Line-block exact repeat `[L1..Ln, L1..Ln]`
+    // Case 1: Line-block exact repeat `[L1..Ln, L1..Ln, ...]` (2x, 3x, etc.)
     val nonEmptyLines = trimmed.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-    if (nonEmptyLines.size >= 2 && nonEmptyLines.size % 2 == 0) {
-      val halfLines = nonEmptyLines.size / 2
-      if (nonEmptyLines.subList(0, halfLines) == nonEmptyLines.subList(halfLines, nonEmptyLines.size)) {
-        return nonEmptyLines.subList(0, halfLines).joinToString("\n").trim()
+    if (nonEmptyLines.size >= 2) {
+      for (chunkSize in 1..(nonEmptyLines.size / 2)) {
+        if (nonEmptyLines.size % chunkSize != 0) continue
+        val firstChunk = nonEmptyLines.subList(0, chunkSize)
+        if (firstChunk.joinToString("\n").length < 2) continue
+        var allMatch = true
+        var offset = chunkSize
+        while (offset < nonEmptyLines.size) {
+          if (nonEmptyLines.subList(offset, offset + chunkSize) != firstChunk) {
+            allMatch = false
+            break
+          }
+          offset += chunkSize
+        }
+        if (allMatch) {
+          return firstChunk.joinToString("\n").trim()
+        }
       }
     }
 
-    // Case 2: `A + whitespace + A`
+    // Case 2: `A + whitespace + A` (2x, 3x, etc.)
     val spacedMatch = DUPLICATE_WITH_SPACE_REGEX.matchEntire(trimmed)
     if (spacedMatch != null) {
       return spacedMatch.groupValues[1].trim()
     }
 
-    // Case 3: Exact consecutive duplicate `A + A` without separating whitespace
-    if (trimmed.length % 2 == 0) {
+    // Case 3: Exact consecutive duplicate `A + A` without separating whitespace (half >= 2 to protect words like "谢谢")
+    if (trimmed.length >= 4 && trimmed.length % 2 == 0) {
       val half = trimmed.length / 2
       val first = trimmed.substring(0, half)
       val second = trimmed.substring(half)
@@ -281,7 +302,10 @@ object ShareLinkExtractor {
       .map { turn ->
         val role = if (turn.role.equals("USER", ignoreCase = true)) Role.USER else Role.MODEL
         val md = if (role == Role.USER) {
-          cleanUserPromptText(turn.markdown)
+          cleanUserPromptText(
+            raw = turn.markdown,
+            stripInjectedSpeakerLabel = !turn.fromQueryContainer,
+          )
         } else {
           normalizeUnicodeText(turn.markdown).trim()
         }
@@ -305,6 +329,7 @@ object ShareLinkExtractor {
       extractedTurns = pairs,
       title = resolvedTitle,
       sourceUrl = sourceUrl,
+      sanitizeUserSpeakerLabel = false,
     )
   }
 
@@ -734,52 +759,116 @@ object ShareLinkExtractor {
       return false;
     }
 
+    var SPEAKER_LABEL_ONLY_RE = /^(?:你说|You\s+said)\s*[:：]?$/i;
+    var BLOCK_LINE_TAGS = {
+      p: 1, div: 1, li: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1,
+      section: 1, article: 1, blockquote: 1, dt: 1, dd: 1
+    };
+
     function isVisuallyHiddenLive(el) {
       if (!el || el.nodeType !== 1) return false;
       if (isExcludedChromeElement(el)) return true;
       var tag = el.tagName.toLowerCase();
       if (tag === "button") return true;
+      var cls = String(el.className || "").toLowerCase();
+      if (
+        cls.indexOf("visually_hidden") !== -1 ||
+        cls.indexOf("sr_only") !== -1 ||
+        cls.indexOf("a11y-hidden") !== -1 ||
+        cls.indexOf("offscreen") !== -1
+      ) {
+        return true;
+      }
       try {
         var cs = window.getComputedStyle(el);
         if (cs) {
           if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return true;
           if (parseFloat(cs.opacity) === 0) return true;
-          var clip = cs.clip || "";
-          if (clip === "rect(0px, 0px, 0px, 0px)" || clip === "rect(1px, 1px, 1px, 1px)") return true;
+          if (parseFloat(cs.fontSize) === 0) return true;
+          var clip = (cs.clip || "").replace(/\s+/g, "");
+          if (clip === "rect(0px,0px,0px,0px)" || clip === "rect(1px,1px,1px,1px)" || clip === "rect(0,0,0,0)") return true;
+          var clipPath = (cs.clipPath || "").toLowerCase();
+          if (clipPath.indexOf("inset(50%") !== -1 || clipPath.indexOf("inset(100%") !== -1 || clipPath === "polygon(0px 0px, 0px 0px, 0px 0px)") {
+            return true;
+          }
           var w = parseFloat(cs.width);
           var h = parseFloat(cs.height);
-          if (!isNaN(w) && !isNaN(h) && w <= 2 && h <= 2 && cs.overflow === "hidden") return true;
+          var ov = cs.overflow || "";
+          var ovX = cs.overflowX || "";
+          var ovY = cs.overflowY || "";
+          var clipsOverflow = ov === "hidden" || ov === "clip" || ovX === "hidden" || ovX === "clip" || ovY === "hidden" || ovY === "clip";
+          if (!isNaN(w) && !isNaN(h) && w <= 2 && h <= 2 && clipsOverflow) return true;
+          var isPositioned = cs.position === "absolute" || cs.position === "fixed";
+          if (isPositioned && el.getBoundingClientRect) {
+            var rect = el.getBoundingClientRect();
+            if ((rect.width <= 2 && rect.height <= 2) || rect.right <= -500) return true;
+          }
         }
       } catch (e) {}
       return false;
     }
 
+    function isHiddenInTree(el, stopAt) {
+      var cur = el;
+      while (cur && cur !== stopAt && cur !== document.body && cur !== document.documentElement) {
+        if (cur.nodeType === 1 && isVisuallyHiddenLive(cur)) return true;
+        cur = cur.parentNode || cur.host || null;
+      }
+      if (el && el.nodeType === 1 && el.getBoundingClientRect) {
+        try {
+          var r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0 && el.offsetParent === null) {
+            var cs2 = window.getComputedStyle(el);
+            if (cs2 && cs2.position !== "fixed" && cs2.display !== "contents") return true;
+          }
+        } catch (e) {}
+      }
+      return false;
+    }
+
+    function isStandaloneSpeakerLabelEl(node, root) {
+      if (!node || node === root || node.nodeType !== 1) return false;
+      var tag = node.tagName.toLowerCase();
+      var cls = String(node.className || "").toLowerCase();
+      if (cls.indexOf("query-text-line") !== -1) return false;
+      var ownText = normalizeUnicodeJs(node.textContent || "").trim();
+      if (!SPEAKER_LABEL_ONLY_RE.test(ownText)) return false;
+      if (/^h[1-6]$/.test(tag) || tag === "label") return true;
+      if (/(?:hidden|sr-only|screen-reader|a11y|speaker|author|role|prefix|header|title|visually)/.test(cls)) return true;
+      var rootText = normalizeUnicodeJs(root.textContent || "").trim();
+      return rootText.length > ownText.length;
+    }
+
     function queryAllDeep(root, selector) {
       var results = [];
-      var visited = new Set();
+      var seenResults = new Set();
+      var visitedScopes = new Set();
 
-      function walkRoot(node) {
-        if (!node || visited.has(node)) return;
-        visited.add(node);
-        if (node.querySelectorAll) {
+      function walkScope(scope) {
+        if (!scope || visitedScopes.has(scope)) return;
+        visitedScopes.add(scope);
+        if (scope.querySelectorAll) {
           try {
-            var matched = node.querySelectorAll(selector);
+            var matched = scope.querySelectorAll(selector);
             for (var i = 0; i < matched.length; i++) {
-              results.push(matched[i]);
+              if (!seenResults.has(matched[i])) {
+                seenResults.add(matched[i]);
+                results.push(matched[i]);
+              }
+            }
+          } catch (e) {}
+          try {
+            var allEls = scope.querySelectorAll("*");
+            for (var j = 0; j < allEls.length; j++) {
+              if (allEls[j].shadowRoot) {
+                walkScope(allEls[j].shadowRoot);
+              }
             }
           } catch (e) {}
         }
-        var children = node.children || [];
-        for (var j = 0; j < children.length; j++) {
-          var child = children[j];
-          if (child.shadowRoot) {
-            walkRoot(child.shadowRoot);
-          }
-          walkRoot(child);
-        }
       }
 
-      walkRoot(root);
+      walkScope(root);
       return results;
     }
 
@@ -802,34 +891,17 @@ object ShareLinkExtractor {
     }
 
     function filterTopLevelNodes(nodes) {
-      var unique = [];
+      var dedup = [];
+      var seen = new Set();
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
-        if (!el || isExcludedChromeElement(el)) continue;
-        var insideExisting = false;
-        for (var j = 0; j < unique.length; j++) {
-          if (isDescendantDeep(unique[j], el)) {
-            insideExisting = true;
-            break;
-          }
-        }
-        if (!insideExisting) {
-          unique.push(el);
-        }
+        if (!el || seen.has(el) || isExcludedChromeElement(el)) continue;
+        seen.add(el);
+        dedup.push(el);
       }
-      return unique;
-    }
-
-    function filterInnermostNodes(nodes) {
-      var valid = [];
-      for (var i = 0; i < nodes.length; i++) {
-        if (nodes[i] && !isVisuallyHiddenLive(nodes[i])) {
-          valid.push(nodes[i]);
-        }
-      }
-      return valid.filter(function(el, idx) {
-        for (var j = 0; j < valid.length; j++) {
-          if (idx !== j && isDescendantDeep(el, valid[j])) {
+      return dedup.filter(function(el) {
+        for (var j = 0; j < dedup.length; j++) {
+          if (el !== dedup[j] && isDescendantDeep(dedup[j], el)) {
             return false;
           }
         }
@@ -837,7 +909,27 @@ object ShareLinkExtractor {
       });
     }
 
-    function extractVisibleTextLive(root) {
+    function filterInnermostNodes(nodes, stopAt) {
+      var valid = [];
+      var seen = new Set();
+      for (var i = 0; i < nodes.length; i++) {
+        var n = nodes[i];
+        if (n && !seen.has(n) && !isHiddenInTree(n, stopAt || null)) {
+          seen.add(n);
+          valid.push(n);
+        }
+      }
+      return valid.filter(function(el) {
+        for (var j = 0; j < valid.length; j++) {
+          if (el !== valid[j] && isDescendantDeep(el, valid[j])) {
+            return false;
+          }
+        }
+        return true;
+      });
+    }
+
+    function extractVisibleTextLive(root, skipSpeakerLabel) {
       var buf = [];
       function walk(node) {
         if (!node) return;
@@ -847,16 +939,20 @@ object ShareLinkExtractor {
         }
         if (node.nodeType !== 1) return;
         if (isVisuallyHiddenLive(node)) return;
+        if (skipSpeakerLabel && isStandaloneSpeakerLabelEl(node, root)) return;
         var tag = node.tagName.toLowerCase();
         if (tag === "br") {
           buf.push("\n");
           return;
         }
+        if (BLOCK_LINE_TAGS[tag] && buf.length > 0) {
+          buf.push("\n");
+        }
         if (node.shadowRoot) {
           Array.prototype.forEach.call(node.shadowRoot.childNodes, walk);
         }
         Array.prototype.forEach.call(node.childNodes, walk);
-        if (tag === "p" || tag === "div" || tag === "li") {
+        if (BLOCK_LINE_TAGS[tag]) {
           buf.push("\n");
         }
       }
@@ -869,20 +965,30 @@ object ShareLinkExtractor {
       if (s.length < 2) return s;
 
       var lines = s.split("\n").map(function(l) { return l.trim(); }).filter(function(l) { return l.length > 0; });
-      if (lines.length >= 2 && lines.length % 2 === 0) {
-        var halfL = lines.length / 2;
-        var sameLines = true;
-        for (var i = 0; i < halfL; i++) {
-          if (lines[i] !== lines[halfL + i]) { sameLines = false; break; }
+      if (lines.length >= 2) {
+        for (var chunkSize = 1; chunkSize <= Math.floor(lines.length / 2); chunkSize++) {
+          if (lines.length % chunkSize !== 0) continue;
+          var firstChunk = lines.slice(0, chunkSize);
+          if (firstChunk.join("\n").length < 2) continue;
+          var allMatch = true;
+          for (var offset = chunkSize; offset < lines.length; offset += chunkSize) {
+            for (var k = 0; k < chunkSize; k++) {
+              if (lines[offset + k] !== firstChunk[k]) {
+                allMatch = false;
+                break;
+              }
+            }
+            if (!allMatch) break;
+          }
+          if (allMatch) return firstChunk.join("\n").trim();
         }
-        if (sameLines) return lines.slice(0, halfL).join("\n").trim();
       }
 
-      var spaced = s.match(/^([\s\S]+?)\s+\1$/);
+      var spaced = s.match(/^([\s\S]{2,}?)(?:\s+\1)+$/);
       if (spaced && spaced[1]) {
         return spaced[1].trim();
       }
-      if (s.length % 2 === 0) {
+      if (s.length >= 4 && s.length % 2 === 0) {
         var half = s.length / 2;
         if (s.slice(0, half) === s.slice(half)) {
           return s.slice(0, half).trim();
@@ -891,28 +997,32 @@ object ShareLinkExtractor {
       return s;
     }
 
-    function cleanUserPromptString(raw) {
+    function cleanUserPromptString(raw, stripSpeakerPrefix) {
       var s = normalizeUnicodeJs(raw).trim();
       var standaloneRe = /^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)\s*[:：]?\s*$/i;
-      // Only strip Gemini's injected accessibility label when strictly separated by colon or whitespace/newline
-      // so user sentences like "你说的对" / "你说得有道理" are preserved verbatim.
+      // Only strip Gemini's injected accessibility label when falling back outside .query-text
+      // and strictly separated by colon or whitespace/newline, so user sentences like "你说的对" are never altered.
       var prefixRe = /^(?:[#*>\s]*)(?:你说|You\s+said)(?:[*]*)(?:\s*[:：]\s*|\s+)/i;
 
-      var rawLines = s.split("\n").map(function(l) { return l.trim(); });
-      var hasNonLabel = rawLines.some(function(l) { return l.length > 0 && !standaloneRe.test(l); });
-      if (hasNonLabel) {
-        s = rawLines.filter(function(l) { return !standaloneRe.test(l); }).join("\n").trim();
+      if (stripSpeakerPrefix) {
+        var rawLines = s.split("\n").map(function(l) { return l.trim(); });
+        var hasNonLabel = rawLines.some(function(l) { return l.length > 0 && !standaloneRe.test(l); });
+        if (hasNonLabel) {
+          s = rawLines.filter(function(l) { return !standaloneRe.test(l); }).join("\n").trim();
+        }
       }
 
       for (var pass = 0; pass < 3; pass++) {
         var before = s;
         s = collapseDuplicateJs(s);
-        for (var k = 0; k < 3; k++) {
-          var next = s.replace(prefixRe, "").trim();
-          if (next === s) break;
-          s = next;
+        if (stripSpeakerPrefix) {
+          for (var k = 0; k < 3; k++) {
+            var next = s.replace(prefixRe, "").trim();
+            if (next === s) break;
+            s = next;
+          }
+          s = collapseDuplicateJs(s);
         }
-        s = collapseDuplicateJs(s);
         if (s === before) break;
       }
       return s;
@@ -970,7 +1080,7 @@ object ShareLinkExtractor {
         return true;
       }
       var rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
-      if (rect.width > 0 && rect.height > 0 && (rect.width < 48 || rect.height < 48)) {
+      if (rect.width > 0 && rect.height > 0 && (rect.width < 32 || rect.height < 32)) {
         return true;
       }
       return false;
@@ -1058,7 +1168,7 @@ object ShareLinkExtractor {
     function prepareImagesInDom() {
       var imgs = queryAllDeep(
         document,
-        "share-turn-viewer img, user-query img, user-query-file-preview img, model-response img, message-content img, .markdown img, response-container img, generated-image img, single-image img"
+        "share-turn-viewer img, user-query img, user-query-file-preview img, [class*='file-preview'] img, [class*='query-attachment'] img, [class*='uploaded-image'] img, [data-test-id*='uploaded'] img, model-response img, message-content img, .markdown img, response-container img, generated-image img, single-image img"
       );
       if (!imgs.length) return Promise.resolve();
 
@@ -1124,48 +1234,64 @@ object ShareLinkExtractor {
     }
 
     function extractUserTurnMarkdown(userEl, extraImageScope) {
-      if (!userEl) return "";
+      if (!userEl) return { markdown: "", fromQueryContainer: false };
       var text = "";
+      var fromQueryContainer = false;
+
+      // Priority 0: userEl itself is already a .query-text-line
+      if (userEl.matches && userEl.matches(".query-text-line") && !isHiddenInTree(userEl, null)) {
+        text = extractVisibleTextLive(userEl, false);
+        if (text) fromQueryContainer = true;
+      }
 
       // Priority 1: Pick the FIRST non-empty visible .query-text container so sibling collapsed/expanded
-      // copies are never concatenated together. Inside it, prefer .query-text-line joined by newline.
-      var qtCandidates = filterTopLevelNodes(queryAllDeep(userEl, ".query-text")).filter(function(el) {
-        return !isVisuallyHiddenLive(el);
-      });
-      for (var qi = 0; qi < qtCandidates.length && !text; qi++) {
-        var qt = qtCandidates[qi];
-        var innerLines = filterInnermostNodes(queryAllDeep(qt, ".query-text-line"));
-        if (innerLines.length > 0) {
-          var lineTexts = [];
-          innerLines.forEach(function(ln) {
-            var t = extractVisibleTextLive(ln);
-            if (t && !isBoilerplateText(t)) lineTexts.push(t);
-          });
-          text = lineTexts.join("\n").trim();
-        } else {
-          text = extractVisibleTextLive(qt);
+      // copies are never concatenated together. Inside it, prefer innermost visible .query-text-line.
+      if (!text) {
+        var qtRaw = (userEl.matches && userEl.matches(".query-text"))
+          ? [userEl]
+          : queryAllDeep(userEl, ".query-text");
+        var qtCandidates = filterTopLevelNodes(qtRaw).filter(function(el) {
+          return !isHiddenInTree(el, userEl);
+        });
+        for (var qi = 0; qi < qtCandidates.length && !text; qi++) {
+          var qt = qtCandidates[qi];
+          var innerLines = filterInnermostNodes(queryAllDeep(qt, ".query-text-line"), qt);
+          if (innerLines.length > 0) {
+            var lineTexts = [];
+            innerLines.forEach(function(ln) {
+              var t = extractVisibleTextLive(ln, false);
+              if (t && !isBoilerplateText(t)) lineTexts.push(t);
+            });
+            text = lineTexts.join("\n").trim();
+            if (text) fromQueryContainer = true;
+          } else {
+            text = extractVisibleTextLive(qt, true);
+            if (text) fromQueryContainer = true;
+          }
         }
       }
 
-      // Priority 2: Direct innermost visible .query-text-line nodes
+      // Priority 2: Direct innermost visible .query-text-line nodes inside userEl
       if (!text) {
-        var directLines = filterInnermostNodes(queryAllDeep(userEl, ".query-text-line"));
+        var directLines = filterInnermostNodes(queryAllDeep(userEl, ".query-text-line"), userEl);
         if (directLines.length > 0) {
           var dTexts = [];
           directLines.forEach(function(ln) {
-            var t = extractVisibleTextLive(ln);
+            var t = extractVisibleTextLive(ln, false);
             if (t && !isBoilerplateText(t)) dTexts.push(t);
           });
           text = dTexts.join("\n").trim();
+          if (text) fromQueryContainer = true;
         }
       }
 
-      // Priority 3: Walk visible live DOM of userEl directly (skips sr-only / visually-hidden / buttons)
+      // Priority 3: Fallback — walk visible live DOM of userEl directly (skips sr-only / visually-hidden / speaker headings / buttons)
       if (!text) {
-        text = extractVisibleTextLive(userEl);
+        text = extractVisibleTextLive(userEl, true);
+        fromQueryContainer = false;
       }
 
-      text = cleanUserPromptString(text);
+      text = cleanUserPromptString(text, !fromQueryContainer);
 
       // Collect any valid user-uploaded images inside <user-query> or sibling file-preview containers
       var imgMdList = [];
@@ -1179,16 +1305,20 @@ object ShareLinkExtractor {
         });
       };
       collectImgsFrom(userEl);
-      if (extraImageScope) {
-        queryAllDeep(extraImageScope, "user-query-file-preview, [class*='file-preview'], [class*='query-attachment']").forEach(collectImgsFrom);
+      var imgScope = extraImageScope || (userEl.closest ? userEl.closest("share-turn-viewer, user-query") : null);
+      if (imgScope) {
+        queryAllDeep(imgScope, "user-query-file-preview, [class*='file-preview'], [class*='query-attachment'], [class*='uploaded-image'], [data-test-id*='uploaded']").forEach(collectImgsFrom);
       }
 
+      var finalMd = "";
       if (text && imgMdList.length) {
-        return text + "\n\n" + imgMdList.join("\n\n");
+        finalMd = text + "\n\n" + imgMdList.join("\n\n");
+      } else if (text) {
+        finalMd = text;
+      } else if (imgMdList.length) {
+        finalMd = imgMdList.join("\n\n");
       }
-      if (text) return text;
-      if (imgMdList.length) return imgMdList.join("\n\n");
-      return "";
+      return { markdown: finalMd, fromQueryContainer: fromQueryContainer };
     }
 
     function extractTableMarkdown(tableEl) {
@@ -1421,8 +1551,10 @@ object ShareLinkExtractor {
             rNodes = filterTopLevelNodes(queryAllDeep(viewer, "message-content, .model-response-text, .markdown, [data-test-id='model-response'], [data-message-author-role='model']"));
           }
           qNodes.forEach(function(q, idx) {
-            var md = extractUserTurnMarkdown(q, idx === 0 ? viewer : null);
-            if (md && !isBoilerplateText(md)) turns.push({ role: "USER", markdown: md });
+            var resQ = extractUserTurnMarkdown(q, idx === 0 ? viewer : null);
+            if (resQ.markdown && !isBoilerplateText(resQ.markdown)) {
+              turns.push({ role: "USER", markdown: resQ.markdown, fromQueryContainer: !!resQ.fromQueryContainer });
+            }
           });
           rNodes.forEach(function(r) {
             var md = nodeToMarkdown(r);
@@ -1458,9 +1590,16 @@ object ShareLinkExtractor {
             testId === "user-query" ||
             cls.indexOf("query-text") !== -1;
 
-          var md = isUser ? extractUserTurnMarkdown(el, null) : nodeToMarkdown(el);
-          if (md && !isBoilerplateText(md)) {
-            turns.push({ role: isUser ? "USER" : "MODEL", markdown: md });
+          if (isUser) {
+            var resU = extractUserTurnMarkdown(el, null);
+            if (resU.markdown && !isBoilerplateText(resU.markdown)) {
+              turns.push({ role: "USER", markdown: resU.markdown, fromQueryContainer: !!resU.fromQueryContainer });
+            }
+          } else {
+            var mdM = nodeToMarkdown(el);
+            if (mdM && !isBoilerplateText(mdM)) {
+              turns.push({ role: "MODEL", markdown: mdM });
+            }
           }
         });
       }

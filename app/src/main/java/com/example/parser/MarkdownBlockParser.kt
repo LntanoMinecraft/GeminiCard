@@ -67,10 +67,14 @@ object MarkdownBlockParser {
     extractedTurns: List<Pair<Role, String>>,
     title: String,
     sourceUrl: String? = null,
+    sanitizeUserSpeakerLabel: Boolean = true,
   ): ChatDocument {
     val sanitizedPairs = extractedTurns.mapNotNull { (role, markdown) ->
       val cleaned = if (role == Role.USER) {
-        ShareLinkExtractor.cleanUserPromptText(markdown)
+        ShareLinkExtractor.cleanUserPromptText(
+          raw = markdown,
+          stripInjectedSpeakerLabel = sanitizeUserSpeakerLabel,
+        )
       } else {
         ShareLinkExtractor.normalizeUnicodeText(markdown).trim()
       }

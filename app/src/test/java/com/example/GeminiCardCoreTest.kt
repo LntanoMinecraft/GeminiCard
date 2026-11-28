@@ -245,11 +245,36 @@ class GeminiCardCoreTest {
     assertEquals("你说得很有道理，请继续展开", ShareLinkExtractor.cleanUserPromptText("你说得很有道理，请继续展开"))
     assertEquals("你说，这个方案可行吗？", ShareLinkExtractor.cleanUserPromptText("你说，这个方案可行吗？"))
     assertEquals("你说", ShareLinkExtractor.cleanUserPromptText("你说"))
+    assertEquals("谢谢", ShareLinkExtractor.cleanUserPromptText("谢谢"))
 
     // If Gemini injected an accessibility label before "你说的对", only the injected label is removed
     assertEquals("你说的对", ShareLinkExtractor.cleanUserPromptText("你说\n你说的对"))
     assertEquals("你说的对", ShareLinkExtractor.cleanUserPromptText("你说 你说的对"))
     assertEquals("你说的对", ShareLinkExtractor.cleanUserPromptText("你说\n你说的对\n你说的对"))
+    assertEquals("笑点解析：", ShareLinkExtractor.cleanUserPromptText("你说 笑点解析： 笑点解析： 笑点解析："))
+
+    // When extracted directly from .query-text / .query-text-line (fromQueryContainer = true),
+    // even user prompts with a space or colon after "你说" are preserved 100% verbatim while still folding repeats.
+    val fromContainerPayload = """
+      {
+        "title": "Gemini - 直接体验 Google AI 黑科技",
+        "turns": [
+          {"role": "USER", "markdown": "你说 AI 会取代程序员吗？", "fromQueryContainer": true},
+          {"role": "MODEL", "markdown": "短期内 AI 更多是作为工程效率倍增器，而不会完全取代具备系统架构能力的工程师。"},
+          {"role": "USER", "markdown": "你说的对\n你说的对", "fromQueryContainer": true},
+          {"role": "MODEL", "markdown": "是的，人机协同在复杂软件工程中依然是长期主流。"}
+        ]
+      }
+    """.trimIndent()
+
+    val doc = ShareLinkExtractor.parseExtractedJson(
+      payloadJson = fromContainerPayload,
+      sourceUrl = "https://share.gemini.google/preserve",
+      fallbackTitle = "Gemini 对话摘录"
+    )
+    requireNotNull(doc)
+    assertEquals("你说 AI 会取代程序员吗？", doc.turns[0].blocks[0].rawMarkdown)
+    assertEquals("你说的对", doc.turns[2].blocks[0].rawMarkdown)
 
     // Manual Markdown parsing also preserves user's own "你说的对" verbatim
     val manualDoc = MarkdownBlockParser.parseMarkdown("Q: 你说的对\nA: 感谢认可。")
