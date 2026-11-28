@@ -14,7 +14,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.geminicard.k7m2px"
+    applicationId = "com.lntano.geminicard"
     minSdk = 24
     targetSdk = 36
     versionCode = 10 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1)
