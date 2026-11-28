@@ -104,6 +104,12 @@ fun AppNavShell(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   var currentDestination by rememberSaveable { mutableStateOf(AppDestination.WORKBENCH) }
 
+  LaunchedEffect(uiState.workbenchFocusTick) {
+    if (uiState.workbenchFocusTick > 0L) {
+      currentDestination = AppDestination.WORKBENCH
+    }
+  }
+
   val snackbarHostState = remember { SnackbarHostState() }
   LaunchedEffect(uiState.statusMessage) {
     val msg = uiState.statusMessage ?: return@LaunchedEffect

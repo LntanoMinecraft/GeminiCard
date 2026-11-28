@@ -322,6 +322,26 @@ body.tap-clip-mode .content-block:active {
   word-break: break-all;
 }
 
+.card-img-wrap {
+  display: block;
+  margin: 0.45em 0;
+  border: none;
+  background: transparent;
+  overflow: hidden;
+  border-radius: 14px;
+}
+
+.card-img,
+.content-block img {
+  display: block;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+}
+
 .content-block :not(pre) > code {
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 0.86em;

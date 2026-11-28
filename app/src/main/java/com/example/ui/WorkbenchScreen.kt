@@ -89,7 +89,6 @@ import com.example.parser.ShareLinkExtractor
 import com.example.renderer.CardHtmlBridge
 import com.example.renderer.ThemeTokenMapper
 import com.example.viewmodel.WorkbenchViewModel
-import org.json.JSONTokener
 import java.util.Locale
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -513,13 +512,7 @@ fun WorkbenchScreen(
               setBackgroundColor(android.graphics.Color.TRANSPARENT)
               isVerticalScrollBarEnabled = true
               isHorizontalScrollBarEnabled = false
-              settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = false
-                useWideViewPort = false
-                loadWithOverviewMode = false
-                textZoom = 100
-              }
+              CardHtmlBridge.configureCardWebView(this)
               val bridge = CardHtmlBridge.JsCallback(
                 onRenderReadyCallback = { metrics ->
                   mainHandler.post { viewModel.onRenderMetrics(metrics) }
@@ -791,6 +784,7 @@ private fun VisualShareExtractorSheet(
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val mainHandler = remember { Handler(Looper.getMainLooper()) }
   var sheetWebView by remember { mutableStateOf<WebView?>(null) }
   var localHint by remember { mutableStateOf<String?>(null) }
   var isRunningManualExtract by remember { mutableStateOf(false) }
@@ -798,8 +792,10 @@ private fun VisualShareExtractorSheet(
 
   DisposableEffect(Unit) {
     onDispose {
+      mainHandler.removeCallbacksAndMessages(null)
       sheetWebView?.let { wv ->
         wv.stopLoading()
+        wv.removeJavascriptInterface("ShareExtractorBridge")
         wv.destroy()
       }
       sheetWebView = null
@@ -853,6 +849,29 @@ private fun VisualShareExtractorSheet(
         factory = { ctx ->
           WebView(ctx).apply {
             ShareLinkExtractor.configureExtractorWebView(this)
+            val bridge = ShareLinkExtractor.ExtractorBridge(
+              onPayload = { payloadJson ->
+                mainHandler.post {
+                  mainHandler.removeCallbacksAndMessages(null)
+                  isRunningManualExtract = false
+                  val currentUrl = this.url ?: url
+                  val doc = ShareLinkExtractor.parseExtractedJson(payloadJson, currentUrl, defaultTitle)
+                  if (doc != null) {
+                    onExtracted(doc)
+                  } else {
+                    localHint = noContentHint
+                  }
+                }
+              },
+              onError = {
+                mainHandler.post {
+                  mainHandler.removeCallbacksAndMessages(null)
+                  isRunningManualExtract = false
+                  localHint = noContentHint
+                }
+              },
+            )
+            addJavascriptInterface(bridge, "ShareExtractorBridge")
             webViewClient = object : WebViewClient() {
               override fun shouldOverrideUrlLoading(
                 view: WebView?,
@@ -881,20 +900,14 @@ private fun VisualShareExtractorSheet(
           val wv = sheetWebView ?: return@FilledTonalButton
           isRunningManualExtract = true
           localHint = null
-          wv.evaluateJavascript(ShareLinkExtractor.MANUAL_EXTRACT_NOW_SCRIPT) { rawResult ->
-            isRunningManualExtract = false
-            val unquoted = runCatching {
-              JSONTokener(rawResult ?: "null").nextValue() as? String
-            }.getOrNull()
-            val doc = unquoted?.let {
-              ShareLinkExtractor.parseExtractedJson(it, wv.url ?: url, defaultTitle)
-            }
-            if (doc != null) {
-              onExtracted(doc)
-            } else {
+          mainHandler.removeCallbacksAndMessages(null)
+          mainHandler.postDelayed({
+            if (isRunningManualExtract) {
+              isRunningManualExtract = false
               localHint = noContentHint
             }
-          }
+          }, 7_000L)
+          wv.evaluateJavascript(ShareLinkExtractor.MANUAL_EXTRACT_NOW_SCRIPT, null)
         },
         enabled = !isRunningManualExtract,
         modifier = Modifier

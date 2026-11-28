@@ -252,8 +252,22 @@ private fun BlockClipRow(
     BlockType.QUOTE -> stringResource(R.string.block_type_quote)
   }
 
-  val totalSentences = remember(block.rawMarkdown, block.type) {
-    if (block.type == BlockType.PARAGRAPH) SentenceSplitter.split(block.rawMarkdown).size else 0
+  val previewText = remember(block.rawMarkdown, block.selectedSentences, block.customText) {
+    block.effectiveMarkdown()
+      .replace(Regex("""!\[[^\]]*]\([^)]+\)"""), "[图片]")
+      .replace("\n", " ")
+      .trim()
+  }
+  val isImageOnlyBlock = remember(block.rawMarkdown) {
+    block.rawMarkdown.replace(Regex("""!\[[^\]]*]\([^)]+\)"""), "").isBlank()
+  }
+
+  val totalSentences = remember(block.rawMarkdown, block.type, isImageOnlyBlock) {
+    if (block.type == BlockType.PARAGRAPH && !isImageOnlyBlock) {
+      SentenceSplitter.split(block.rawMarkdown).size
+    } else {
+      0
+    }
   }
 
   Column(modifier = Modifier.fillMaxWidth()) {
@@ -289,7 +303,7 @@ private fun BlockClipRow(
           }
         }
         Text(
-          text = block.effectiveMarkdown().replace("\n", " "),
+          text = previewText,
           style = MaterialTheme.typography.bodySmall,
           color = if (block.included) {
             MaterialTheme.colorScheme.onSurface

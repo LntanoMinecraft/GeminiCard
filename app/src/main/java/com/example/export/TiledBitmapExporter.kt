@@ -187,7 +187,7 @@ object TiledBitmapExporter {
         if (cont.isActive) cont.resumeWithException(IllegalStateException("Render timeout"))
       }
     }
-    mainHandler.postDelayed(timeoutRunnable, 12_000L)
+    mainHandler.postDelayed(timeoutRunnable, 18_000L)
 
     cont.invokeOnCancellation {
       mainHandler.removeCallbacks(timeoutRunnable)
@@ -199,13 +199,7 @@ object TiledBitmapExporter {
     webView.measure(initW, initH)
     webView.layout(0, 0, targetWidthPx, 1600)
 
-    webView.settings.apply {
-      javaScriptEnabled = true
-      domStorageEnabled = false
-      useWideViewPort = false
-      loadWithOverviewMode = false
-      textZoom = 100
-    }
+    CardHtmlBridge.configureCardWebView(webView)
 
     val bridge = CardHtmlBridge.JsCallback(
       onRenderReadyCallback = { metrics ->
@@ -228,9 +222,8 @@ object TiledBitmapExporter {
         config = config,
         tapClipMode = false,
         labels = labels,
-        requestId = reqId,
+        requestId = 0L,
       )
-      // Enter export mode before rendering so padding/chrome match export spec
       webView.evaluateJavascript("document.body.classList.add('export-mode');", null)
       CardHtmlBridge.evaluateRenderCard(webView, payload)
       CardHtmlBridge.evaluateSetExportMode(webView, enabled = true, requestId = reqId)

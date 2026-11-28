@@ -19,6 +19,8 @@ import com.example.parser.MarkdownBlockParser
 import com.example.parser.ShareExtractResult
 import com.example.parser.ShareLinkExtractor
 import com.example.renderer.CardHtmlBridge
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,11 +46,13 @@ data class WorkbenchUiState(
   val manualCopyUrl: String? = null,
   val isExporting: Boolean = false,
   val statusMessage: String? = null,
+  val workbenchFocusTick: Long = 0L,
 )
 
 class WorkbenchViewModel(application: Application) : AndroidViewModel(application) {
 
   private val prefsRepo = PreferencesRepository(application.applicationContext)
+  private var extractJob: Job? = null
 
   private val undoStack = ArrayDeque<ChatDocument>()
   private val redoStack = ArrayDeque<ChatDocument>()
@@ -261,11 +265,14 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
       extractShareLink(shareUrl, fallbackTitle = title)
       return
     }
+    extractJob?.cancel()
+    extractJob = null
     val doc = MarkdownBlockParser.parseMarkdown(rawInput = trimmed, title = title)
     pushUndoSnapshot(_uiState.value.document)
     _uiState.update {
       it.copy(
         document = doc,
+        isExtractingLink = false,
         extractionError = null,
         manualCopyUrl = null,
         canUndo = undoStack.isNotEmpty(),
@@ -277,6 +284,19 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
   fun handleIncomingSharedText(sharedText: String, defaultTitle: String) {
     val trimmed = sharedText.trim()
     if (trimmed.isEmpty()) return
+
+    // Cancel any previous unfinished share-link extraction and focus Workbench tab in place
+    extractJob?.cancel()
+    extractJob = null
+    _uiState.update {
+      it.copy(
+        isExtractingLink = false,
+        extractionError = null,
+        manualCopyUrl = null,
+        workbenchFocusTick = it.workbenchFocusTick + 1L,
+      )
+    }
+
     val shareUrl = ShareLinkExtractor.extractShareUrl(trimmed)
     if (shareUrl != null) {
       extractShareLink(shareUrl, fallbackTitle = defaultTitle)
@@ -286,44 +306,55 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun extractShareLink(url: String, fallbackTitle: String) {
-    viewModelScope.launch {
+    extractJob?.cancel()
+    val job = viewModelScope.launch {
       _uiState.update {
         it.copy(
           isExtractingLink = true,
           extractionError = null,
+          manualCopyUrl = null,
         )
       }
-      when (val result = ShareLinkExtractor.extractFromUrl(getApplication(), url, fallbackTitle)) {
-        is ShareExtractResult.Success -> {
-          pushUndoSnapshot(_uiState.value.document)
-          _uiState.update {
-            it.copy(
-              document = result.document,
-              isExtractingLink = false,
-              extractionError = null,
-              canUndo = undoStack.isNotEmpty(),
-              canRedo = redoStack.isNotEmpty(),
-            )
+      try {
+        when (val result = ShareLinkExtractor.extractFromUrl(getApplication(), url, fallbackTitle)) {
+          is ShareExtractResult.Success -> {
+            pushUndoSnapshot(_uiState.value.document)
+            _uiState.update {
+              it.copy(
+                document = result.document,
+                isExtractingLink = false,
+                extractionError = null,
+                manualCopyUrl = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+              )
+            }
+          }
+          is ShareExtractResult.Failed -> {
+            _uiState.update {
+              it.copy(
+                isExtractingLink = false,
+                extractionError = ShareExtractError(result.url, result.reason),
+                manualCopyUrl = result.url,
+              )
+            }
           }
         }
-        is ShareExtractResult.Failed -> {
-          _uiState.update {
-            it.copy(
-              isExtractingLink = false,
-              extractionError = ShareExtractError(result.url, result.reason),
-              manualCopyUrl = result.url,
-            )
-          }
-        }
+      } catch (e: CancellationException) {
+        throw e
       }
     }
+    extractJob = job
   }
 
   fun applyExtractedDocument(doc: ChatDocument) {
+    extractJob?.cancel()
+    extractJob = null
     pushUndoSnapshot(_uiState.value.document)
     _uiState.update {
       it.copy(
         document = doc,
+        isExtractingLink = false,
         extractionError = null,
         manualCopyUrl = null,
         canUndo = undoStack.isNotEmpty(),

@@ -167,4 +167,47 @@ class GeminiCardCoreTest {
     )
     assertEquals("kotlin", doc.turns[1].blocks[2].language)
   }
+
+  @Test
+  fun shareLinkExtractor_cleansUserPrefixAndDuplicatePrompt() {
+    assertEquals(
+      "请帮我解释量子纠缠的核心概念",
+      ShareLinkExtractor.cleanUserPromptText("你说\n请帮我解释量子纠缠的核心概念\n请帮我解释量子纠缠的核心概念")
+    )
+    assertEquals(
+      "Explain Kotlin coroutines cleanly",
+      ShareLinkExtractor.cleanUserPromptText("You said: Explain Kotlin coroutines cleanly  Explain Kotlin coroutines cleanly")
+    )
+    assertEquals(
+      "测试去重",
+      ShareLinkExtractor.cleanUserPromptText("你说：测试去重\n你说：测试去重")
+    )
+    assertEquals(
+      "无空格重复",
+      ShareLinkExtractor.cleanUserPromptText("无空格重复无空格重复")
+    )
+  }
+
+  @Test
+  fun shareLinkExtractor_replacesGenericTitleAndPreservesImages() {
+    val payload = """
+      {
+        "title": "Gemini - 直接体验 Google AI",
+        "turns": [
+          {"role": "USER", "markdown": "你说：请帮我生成一张极简风格的山脉日出插画用于壁纸\n请帮我生成一张极简风格的山脉日出插画用于壁纸"},
+          {"role": "MODEL", "markdown": "好的，这是为你生成的极简风格山脉日出插画：\n\n![](data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/)"}
+        ]
+      }
+    """.trimIndent()
+
+    val doc = ShareLinkExtractor.parseExtractedJson(
+      payloadJson = payload,
+      sourceUrl = "https://share.gemini.google/img123",
+      fallbackTitle = "Gemini 对话摘录"
+    )
+    requireNotNull(doc)
+    assertEquals("请帮我生成一张极简风格的山脉日出插画", doc.title)
+    assertEquals("请帮我生成一张极简风格的山脉日出插画用于壁纸", doc.turns[0].blocks[0].rawMarkdown)
+    assertTrue(doc.turns[1].blocks.any { it.rawMarkdown.contains("data:image/jpeg;base64,") })
+  }
 }

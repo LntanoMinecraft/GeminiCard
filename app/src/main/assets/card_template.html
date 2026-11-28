@@ -31,7 +31,8 @@
 
       var state = {
         lastPayload: null,
-        exportMode: false
+        exportMode: false,
+        lastRequestId: 0
       };
 
       function themeClass(preset) {
@@ -226,31 +227,138 @@
         });
       }
 
+      var remeasureTimer = null;
+
+      function scheduleRemeasure(requestId) {
+        if (remeasureTimer) clearTimeout(remeasureTimer);
+        remeasureTimer = setTimeout(function () {
+          remeasureTimer = null;
+          measureAndNotify(requestId != null ? requestId : state.lastRequestId);
+        }, 40);
+      }
+
+      function removeEmptyAncestors(node) {
+        var cur = node;
+        while (cur && cur.id !== "card-root") {
+          var parent = cur.parentNode;
+          var tag = cur.tagName ? cur.tagName.toLowerCase() : "";
+          var isImageWrap = cur.classList && cur.classList.contains("card-img-wrap");
+          var isBlock = cur.classList && cur.classList.contains("content-block");
+          var isEmptyText = !(cur.textContent || "").trim();
+          var hasMedia = cur.querySelector && cur.querySelector("img, pre, table, .katex, hr");
+
+          if ((isImageWrap || tag === "figure" || tag === "p" || isBlock) && isEmptyText && !hasMedia) {
+            if (parent) parent.removeChild(cur);
+            cur = parent;
+            if (isBlock) break;
+          } else {
+            break;
+          }
+        }
+      }
+
+      function removeFailedImage(img) {
+        if (!img) return;
+        var parent = img.parentNode;
+        if (parent) {
+          parent.removeChild(img);
+          removeEmptyAncestors(parent);
+        }
+      }
+
+      function bindImageHandlers(container, requestId) {
+        if (!container) return;
+        var imgs = Array.prototype.slice.call(container.querySelectorAll("img"));
+        imgs.forEach(function (img) {
+          img.removeAttribute("alt");
+          img.onerror = function () {
+            removeFailedImage(img);
+            scheduleRemeasure(requestId);
+          };
+          img.onload = function () {
+            if (!img.naturalWidth || img.naturalWidth <= 0) {
+              removeFailedImage(img);
+            }
+            scheduleRemeasure(requestId);
+          };
+          if (img.complete && (!img.naturalWidth || img.naturalWidth <= 0)) {
+            removeFailedImage(img);
+          }
+        });
+      }
+
+      function waitForImagesSettled(container, maxWaitMs) {
+        var imgs = container ? Array.prototype.slice.call(container.querySelectorAll("img")) : [];
+        var pending = imgs.filter(function (img) { return !img.complete; });
+        if (!pending.length) {
+          imgs.forEach(function (img) {
+            if (img.complete && (!img.naturalWidth || img.naturalWidth <= 0)) {
+              removeFailedImage(img);
+            }
+          });
+          return Promise.resolve();
+        }
+
+        return new Promise(function (resolve) {
+          var remaining = pending.length;
+          var settled = false;
+          function done() {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+          }
+          function oneSettled() {
+            remaining--;
+            if (remaining <= 0) done();
+          }
+          var timer = setTimeout(done, maxWaitMs || 4000);
+          pending.forEach(function (img) {
+            img.addEventListener("load", oneSettled, { once: true });
+            img.addEventListener("error", oneSettled, { once: true });
+          });
+        });
+      }
+
       function measureAndNotify(requestId) {
+        var reqId = requestId || 0;
         var finish = function () {
-          requestAnimationFrame(function () {
+          var root = document.getElementById("card-root");
+          waitForImagesSettled(root, state.exportMode ? 4500 : 1200).then(function () {
             requestAnimationFrame(function () {
-              var root = document.getElementById("card-root");
-              var rootRect = root.getBoundingClientRect();
-              var blocks = [];
-              var nodes = root.querySelectorAll(".measure-block");
-              for (var i = 0; i < nodes.length; i++) {
-                var r = nodes[i].getBoundingClientRect();
-                blocks.push({
-                  id: nodes[i].getAttribute("data-block-id") || ("omit_" + i),
-                  topPx: Math.max(0, Math.round(r.top - rootRect.top)),
-                  bottomPx: Math.max(0, Math.round(r.bottom - rootRect.top))
+              requestAnimationFrame(function () {
+                var currentRoot = document.getElementById("card-root");
+                if (!currentRoot) return;
+                // Final pass to guarantee zero failed images remain before layout metrics
+                var leftImgs = Array.prototype.slice.call(currentRoot.querySelectorAll("img"));
+                leftImgs.forEach(function (img) {
+                  if (img.complete && (!img.naturalWidth || img.naturalWidth <= 0)) {
+                    removeFailedImage(img);
+                  }
                 });
-              }
-              var payload = {
-                requestId: requestId || 0,
-                contentWidthPx: Math.round(root.scrollWidth || rootRect.width),
-                contentHeightPx: Math.round(root.scrollHeight || rootRect.height),
-                blocks: blocks
-              };
-              if (window.AndroidBridge && window.AndroidBridge.onRenderReady) {
-                window.AndroidBridge.onRenderReady(JSON.stringify(payload));
-              }
+
+                var rootRect = currentRoot.getBoundingClientRect();
+                var blocks = [];
+                var nodes = currentRoot.querySelectorAll(".measure-block");
+                for (var i = 0; i < nodes.length; i++) {
+                  var r = nodes[i].getBoundingClientRect();
+                  if (r.height <= 0) continue;
+                  blocks.push({
+                    id: nodes[i].getAttribute("data-block-id") || ("omit_" + i),
+                    topPx: Math.max(0, Math.round(r.top - rootRect.top)),
+                    bottomPx: Math.max(0, Math.round(r.bottom - rootRect.top))
+                  });
+                }
+                var payload = {
+                  requestId: reqId,
+                  contentWidthPx: Math.round(currentRoot.scrollWidth || rootRect.width),
+                  contentHeightPx: Math.round(currentRoot.scrollHeight || rootRect.height),
+                  blocks: blocks
+                };
+                if (window.AndroidBridge && window.AndroidBridge.onRenderReady) {
+                  window.AndroidBridge.onRenderReady(JSON.stringify(payload));
+                }
+              });
             });
           });
         };
@@ -432,9 +540,11 @@
           }
         }
 
+        state.lastRequestId = data.requestId || 0;
         root.appendChild(sheet);
         fitTablesToCard(root);
-        measureAndNotify(data.requestId || 0);
+        bindImageHandlers(root, state.lastRequestId);
+        measureAndNotify(state.lastRequestId);
       }
 
       function setExportMode(enabled, requestId) {

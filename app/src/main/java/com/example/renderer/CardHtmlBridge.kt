@@ -1,10 +1,13 @@
 package com.example.renderer
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.R
@@ -121,8 +124,30 @@ object CardHtmlBridge {
     }
   }
 
+  @SuppressLint("SetJavaScriptEnabled")
+  fun configureCardWebView(webView: WebView) {
+    webView.settings.apply {
+      javaScriptEnabled = true
+      domStorageEnabled = false
+      loadsImagesAutomatically = true
+      blockNetworkImage = false
+      mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+      useWideViewPort = false
+      loadWithOverviewMode = false
+      textZoom = 100
+    }
+    val cookieManager = CookieManager.getInstance()
+    cookieManager.setAcceptCookie(true)
+    cookieManager.setAcceptThirdPartyCookies(webView, true)
+  }
+
   private fun interceptLocalRequest(context: Context, uri: Uri): WebResourceResponse? {
     if (uri.host != LOCAL_HOST) {
+      // Allow fallback https:// / http:// conversation images to load natively in WebView
+      val scheme = uri.scheme?.lowercase()
+      if (scheme == "https" || scheme == "http") {
+        return null
+      }
       return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
     }
     val path = uri.path.orEmpty()

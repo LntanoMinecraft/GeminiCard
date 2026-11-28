@@ -48,6 +48,14 @@ object ShareLinkExtractor {
 
   private val TRAILING_PUNCTUATION = setOf('.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？', '）', '】', '」')
 
+  private val USER_SAY_PREFIX_REGEX = Regex("""^(?:你说|You\s+said)\s*[:：]?\s*""", RegexOption.IGNORE_CASE)
+  private val DUPLICATE_WITH_SPACE_REGEX = Regex("""^([\s\S]+?)\s+\1$""")
+  private val MARKDOWN_IMAGE_REGEX = Regex("""!\[[^\]]*]\([^)]+\)""")
+  private val GENERIC_TITLE_REGEX = Regex(
+    """^(?:google\s+)?gemini(?:\s*[-—–|·:]\s*.*)?$""",
+    RegexOption.IGNORE_CASE,
+  )
+
   private val json = Json { ignoreUnknownKeys = true }
 
   @Serializable
@@ -80,8 +88,111 @@ object ShareLinkExtractor {
   }
 
   /**
+   * Strips leading accessibility prefixes ("你说" / "You said") and collapses exact duplicated
+   * prompt text (e.g. `A + whitespace + A` or `A + A`) while preserving attached markdown images.
+   */
+  fun cleanUserPromptText(raw: String): String {
+    val normalized = raw.replace("\r\n", "\n").trim()
+    if (normalized.isEmpty()) return ""
+
+    // Separate markdown image lines from text so dedup operates cleanly on prompt text
+    val images = mutableListOf<String>()
+    val textOnly = MARKDOWN_IMAGE_REGEX.replace(normalized) { match ->
+      images.add(match.value)
+      ""
+    }.trim()
+
+    var cleaned = collapseDuplicateString(textOnly)
+    cleaned = stripUserPrefix(cleaned)
+    cleaned = collapseDuplicateString(cleaned)
+    cleaned = stripUserPrefix(cleaned)
+
+    return when {
+      cleaned.isNotEmpty() && images.isNotEmpty() -> cleaned + "\n\n" + images.joinToString("\n\n")
+      cleaned.isNotEmpty() -> cleaned
+      images.isNotEmpty() -> images.joinToString("\n\n")
+      else -> ""
+    }
+  }
+
+  private fun stripUserPrefix(input: String): String {
+    var result = input.trim()
+    repeat(3) {
+      val next = USER_SAY_PREFIX_REGEX.replaceFirst(result, "").trim()
+      if (next == result) return result
+      result = next
+    }
+    return result
+  }
+
+  private fun collapseDuplicateString(input: String): String {
+    val trimmed = input.trim()
+    if (trimmed.length < 2) return trimmed
+
+    // Case 1: `A + whitespace + A`
+    val spacedMatch = DUPLICATE_WITH_SPACE_REGEX.matchEntire(trimmed)
+    if (spacedMatch != null) {
+      return spacedMatch.groupValues[1].trim()
+    }
+
+    // Case 2: Exact consecutive duplicate `A + A` without separating whitespace
+    if (trimmed.length % 2 == 0) {
+      val half = trimmed.length / 2
+      val first = trimmed.substring(0, half)
+      val second = trimmed.substring(half)
+      if (first == second) {
+        return first.trim()
+      }
+    }
+
+    return trimmed
+  }
+
+  fun isGenericGeminiTitle(rawTitle: String?): Boolean {
+    val t = rawTitle.orEmpty().trim()
+    if (t.isEmpty()) return true
+    if (t.contains("直接体验 Google AI", ignoreCase = true)) return true
+    if (t.contains("体验 Google AI", ignoreCase = true)) return true
+    if (t.contains("direct access to Google AI", ignoreCase = true)) return true
+    if (t.contains("Chat with Google AI", ignoreCase = true)) return true
+    if (t.equals("Gemini", ignoreCase = true) || t.equals("Google Gemini", ignoreCase = true)) return true
+    if (GENERIC_TITLE_REGEX.matches(t) && (t.contains("Google AI", ignoreCase = true) || t.length <= 16)) {
+      return true
+    }
+    return false
+  }
+
+  fun resolveDocumentTitle(
+    rawTitle: String?,
+    turns: List<Pair<Role, String>>,
+    fallbackTitle: String,
+  ): String {
+    val cleanedRaw = rawTitle.orEmpty()
+      .replace(Regex("""\s*[-—–|]\s*(?:Google\s+)?Gemini\s*$""", RegexOption.IGNORE_CASE), "")
+      .trim()
+
+    if (!isGenericGeminiTitle(cleanedRaw)) {
+      return cleanedRaw
+    }
+
+    val firstUserText = turns
+      .firstOrNull { it.first == Role.USER }
+      ?.second
+      ?.let { MARKDOWN_IMAGE_REGEX.replace(it, " ") }
+      ?.replace(Regex("""\s+"""), " ")
+      ?.trim()
+      .orEmpty()
+
+    if (firstUserText.isNotEmpty()) {
+      return firstUserText.take(18).trimEnd()
+    }
+
+    return fallbackTitle.ifBlank { "Gemini 对话摘录" }
+  }
+
+  /**
    * Parses the JSON emitted by [POLLING_EXTRACTION_SCRIPT] or [MANUAL_EXTRACT_NOW_SCRIPT] into a [ChatDocument],
-   * returning null if no meaningful conversation body (> 20 chars) was extracted.
+   * returning null if no meaningful conversation body (> 20 chars, or containing inline images) was extracted.
    */
   fun parseExtractedJson(
     payloadJson: String,
@@ -95,16 +206,30 @@ object ShareLinkExtractor {
     val pairs = parsed.turns
       .map { turn ->
         val role = if (turn.role.equals("USER", ignoreCase = true)) Role.USER else Role.MODEL
-        role to turn.markdown.trim()
+        val md = if (role == Role.USER) {
+          cleanUserPromptText(turn.markdown)
+        } else {
+          turn.markdown.trim()
+        }
+        role to md
       }
       .filter { (_, md) -> md.isNotBlank() }
 
-    val totalBodyChars = pairs.sumOf { (_, md) -> md.length }
-    if (pairs.isEmpty() || totalBodyChars <= 20) return null
+    val totalBodyChars = pairs.sumOf { (_, md) ->
+      MARKDOWN_IMAGE_REGEX.replace(md, "").trim().length
+    }
+    val hasContentImages = pairs.any { (_, md) -> MARKDOWN_IMAGE_REGEX.containsMatchIn(md) }
+    if (pairs.isEmpty() || (totalBodyChars <= 20 && !hasContentImages)) return null
+
+    val resolvedTitle = resolveDocumentTitle(
+      rawTitle = parsed.title,
+      turns = pairs,
+      fallbackTitle = fallbackTitle,
+    )
 
     return MarkdownBlockParser.fromExtractedTurns(
       extractedTurns = pairs,
-      title = parsed.title.ifBlank { fallbackTitle },
+      title = resolvedTitle,
       sourceUrl = sourceUrl,
     )
   }
@@ -116,6 +241,7 @@ object ShareLinkExtractor {
       domStorageEnabled = true
       loadsImagesAutomatically = true
       blockNetworkImage = false
+      mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
       cacheMode = WebSettings.LOAD_DEFAULT
       val defaultUa = userAgentString.orEmpty()
       userAgentString = if (defaultUa.isNotBlank()) {
@@ -127,6 +253,24 @@ object ShareLinkExtractor {
     val cookieManager = CookieManager.getInstance()
     cookieManager.setAcceptCookie(true)
     cookieManager.setAcceptThirdPartyCookies(webView, true)
+  }
+
+  /**
+   * Bridge exposed to both the hidden polling WebView and the visible fallback sheet WebView.
+   */
+  class ExtractorBridge(
+    private val onPayload: (String) -> Unit,
+    private val onError: (String) -> Unit,
+  ) {
+    @JavascriptInterface
+    fun onExtracted(jsonPayload: String) {
+      onPayload(jsonPayload)
+    }
+
+    @JavascriptInterface
+    fun onFailed(message: String) {
+      onError(message)
+    }
   }
 
   @SuppressLint("SetJavaScriptEnabled")
@@ -232,7 +376,6 @@ object ShareLinkExtractor {
         contentRoot.addView(host)
         passthroughHost = host
       } else {
-        // Fallback layout sizing if no Activity window is available
         val wSpec = View.MeasureSpec.makeMeasureSpec(targetWidthPx, View.MeasureSpec.EXACTLY)
         val hSpec = View.MeasureSpec.makeMeasureSpec(targetHeightPx, View.MeasureSpec.EXACTLY)
         wv.measure(wSpec, hSpec)
@@ -244,11 +387,7 @@ object ShareLinkExtractor {
         override fun shouldOverrideUrlLoading(
           view: WebView?,
           request: WebResourceRequest?,
-        ): Boolean {
-          // Allow 302 redirects (share.gemini.google / g.co/gemini/share -> gemini.google.com/share)
-          // to complete inside the WebView instead of launching an external browser.
-          return false
-        }
+        ): Boolean = false
 
         override fun onPageFinished(view: WebView?, loadedUrl: String?) {
           super.onPageFinished(view, loadedUrl)
@@ -275,32 +414,25 @@ object ShareLinkExtractor {
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
   }
 
-  private class ExtractorBridge(
-    private val onPayload: (String) -> Unit,
-    private val onError: (String) -> Unit,
-  ) {
-    @JavascriptInterface
-    fun onExtracted(jsonPayload: String) {
-      onPayload(jsonPayload)
-    }
-
-    @JavascriptInterface
-    fun onFailed(message: String) {
-      onError(message)
-    }
-  }
-
   /**
-   * Shared DOM extraction core supporting open shadowRoot traversal, boilerplate/disclaimer
-   * filtering, DOM-order USER/MODEL turn pairing, code blocks, tables, lists, bold, and LaTeX math.
+   * Shared DOM extraction core:
+   * - Recursive open shadowRoot traversal & composed ancestry deduplication
+   * - Clean USER prompt extraction (clones node, strips accessibility/hidden elements,
+   *   reads innermost `.query-text-line` / `.query-text`, strips "你说"/"You said" & dedupes)
+   * - Content image extraction with size/avatar filtering & Base64 Data URI inlining
+   *   (canvas.toDataURL -> fetch/FileReader -> https fallback)
+   * - Boilerplate/disclaimer filtering & rich Markdown preservation (code, tables, lists, LaTeX)
    */
   private const val SHARED_EXTRACTOR_CORE_JS = """
     var SKIP_TAGS = {
       script: 1, style: 1, noscript: 1, button: 1, nav: 1, header: 1, footer: 1,
       aside: 1, svg: 1, form: 1, input: 1, textarea: 1, select: 1, iframe: 1,
-      "mat-toolbar": 1, "bard-sidenav": 1, "share-footer": 1, "feedback-buttons": 1,
-      "message-actions": 1, "tts-control": 1, "response-footer": 1
+      "mat-icon": 1, "mat-toolbar": 1, "bard-sidenav": 1, "share-footer": 1,
+      "feedback-buttons": 1, "message-actions": 1, "tts-control": 1, "response-footer": 1,
+      "bard-avatar": 1
     };
+
+    var HIDDEN_SELECTOR = ".cdk-visually-hidden, .sr-only, [aria-hidden='true'], button, mat-icon";
 
     var BOILERPLATE_PATTERNS = [
       /Gemini\s*显示的信息/i,
@@ -333,12 +465,15 @@ object ShareLinkExtractor {
       if (!el || el.nodeType !== 1) return false;
       var tag = el.tagName.toLowerCase();
       if (SKIP_TAGS[tag]) return true;
+      if (el.getAttribute("aria-hidden") === "true") return true;
       var role = (el.getAttribute("role") || "").toLowerCase();
       if (role === "navigation" || role === "banner" || role === "contentinfo" || role === "dialog" || role === "toolbar") {
         return true;
       }
       var cls = String(el.className || "").toLowerCase();
       if (
+        cls.indexOf("cdk-visually-hidden") !== -1 ||
+        cls.indexOf("sr-only") !== -1 ||
         cls.indexOf("disclaimer") !== -1 ||
         cls.indexOf("footer") !== -1 ||
         cls.indexOf("navbar") !== -1 ||
@@ -417,6 +552,310 @@ object ShareLinkExtractor {
       return unique;
     }
 
+    function filterInnermostNodes(nodes) {
+      var valid = [];
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i] && !isExcludedChromeElement(nodes[i])) {
+          valid.push(nodes[i]);
+        }
+      }
+      return valid.filter(function(el, idx) {
+        for (var j = 0; j < valid.length; j++) {
+          if (idx !== j && isDescendantDeep(el, valid[j])) {
+            return false;
+          }
+        }
+        return true;
+      });
+    }
+
+    function cloneWithoutHidden(el) {
+      var clone = el.cloneNode(true);
+      try {
+        var junk = clone.querySelectorAll(HIDDEN_SELECTOR);
+        for (var i = junk.length - 1; i >= 0; i--) {
+          if (junk[i].parentNode) {
+            junk[i].parentNode.removeChild(junk[i]);
+          }
+        }
+      } catch (e) {}
+      return clone;
+    }
+
+    function collapseDuplicateJs(input) {
+      var s = String(input || "").trim();
+      var spaced = s.match(/^([\s\S]+?)\s+\1$/);
+      if (spaced && spaced[1]) {
+        return spaced[1].trim();
+      }
+      if (s.length >= 2 && s.length % 2 === 0) {
+        var half = s.length / 2;
+        if (s.slice(0, half) === s.slice(half)) {
+          return s.slice(0, half).trim();
+        }
+      }
+      return s;
+    }
+
+    function cleanUserPromptString(raw) {
+      var s = String(raw || "").replace(/\r\n/g, "\n").trim();
+      var prefixRe = /^(?:你说|You\s+said)\s*[:：]?\s*/i;
+      s = collapseDuplicateJs(s);
+      for (var k = 0; k < 3; k++) {
+        var next = s.replace(prefixRe, "").trim();
+        if (next === s) break;
+        s = next;
+      }
+      s = collapseDuplicateJs(s);
+      for (var m = 0; m < 2; m++) {
+        var next2 = s.replace(prefixRe, "").trim();
+        if (next2 === s) break;
+        s = next2;
+      }
+      return s;
+    }
+
+    function resolveRawImgSrc(img) {
+      if (!img) return "";
+      var src = (img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src") || img.getAttribute("data-lazy-src") || "").trim();
+      if (!src || src === "about:blank" || /^javascript:/i.test(src)) return "";
+      if (/^data:image\/svg\+xml/i.test(src) || /\.svg(?:\?|$)/i.test(src)) return "";
+      if (/^data:image\/gif;base64,R0lGODlhAQAB/i.test(src)) return "";
+      return src;
+    }
+
+    function isAvatarOrUiIcon(img, src) {
+      var meta = [
+        img.className || "",
+        img.getAttribute("alt") || "",
+        img.getAttribute("aria-label") || "",
+        img.getAttribute("data-test-id") || "",
+        src || ""
+      ].join(" ").toLowerCase();
+
+      if (/(?:avatar|profile[-_]?pic|user[-_]?icon|bard[-_]?avatar|sparkle|favicon|brand[-_]?logo|gstatic\.com\/lamda\/images\/sparkle|googleusercontent\.com\/a\/)/i.test(meta)) {
+        return true;
+      }
+
+      var p = img.parentElement;
+      for (var depth = 0; depth < 3 && p; depth++) {
+        var pMeta = (p.tagName + " " + (p.className || "")).toLowerCase();
+        if (/(?:avatar|profile|icon|badge|toolbar|header|footer|action-bar|chip)/.test(pMeta)) {
+          return true;
+        }
+        p = p.parentElement;
+      }
+
+      return false;
+    }
+
+    function isSmallOrBrokenImage(img) {
+      var nw = img.naturalWidth || 0;
+      var nh = img.naturalHeight || 0;
+      if (nw > 0 && nh > 0) {
+        return nw < 64 || nh < 64;
+      }
+      if (img.complete && nw === 0) {
+        return true;
+      }
+      var rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+      if (rect.width > 0 && rect.height > 0 && (rect.width < 64 || rect.height < 64)) {
+        return true;
+      }
+      return false;
+    }
+
+    function waitForImageReady(img, timeoutMs) {
+      return new Promise(function(resolve) {
+        var dataSrc = (img.getAttribute("data-src") || img.getAttribute("data-lazy-src") || "").trim();
+        if (!img.getAttribute("src") && dataSrc) {
+          try { img.setAttribute("src", dataSrc); } catch (e) {}
+        }
+        if (img.complete && img.naturalWidth > 0) {
+          resolve(true);
+          return;
+        }
+        var done = false;
+        function finish(ok) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          img.removeEventListener("load", onLoad);
+          img.removeEventListener("error", onErr);
+          resolve(ok);
+        }
+        function onLoad() { finish(img.naturalWidth > 0); }
+        function onErr() { finish(false); }
+        var timer = setTimeout(function() { finish(img.complete && img.naturalWidth > 0); }, timeoutMs || 2500);
+        img.addEventListener("load", onLoad);
+        img.addEventListener("error", onErr);
+      });
+    }
+
+    function tryCanvasToDataUrl(img) {
+      try {
+        var w = img.naturalWidth || 0;
+        var h = img.naturalHeight || 0;
+        if (w < 64 || h < 64) return null;
+        var maxDim = 1600;
+        var scale = Math.min(1, maxDim / Math.max(w, h));
+        var dw = Math.max(1, Math.round(w * scale));
+        var dh = Math.max(1, Math.round(h * scale));
+        var canvas = document.createElement("canvas");
+        canvas.width = dw;
+        canvas.height = dh;
+        var ctx = canvas.getContext("2d");
+        if (!ctx) return null;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, dw, dh);
+        ctx.drawImage(img, 0, 0, dw, dh);
+        var dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+        if (dataUrl && dataUrl.indexOf("data:image/") === 0) {
+          return dataUrl;
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    function tryFetchToDataUrl(src) {
+      if (!src || !/^https?:\/\//i.test(src) || typeof fetch !== "function") {
+        return Promise.resolve(null);
+      }
+      return fetch(src, { credentials: "include" })
+        .then(function(resp) {
+          if (!resp || !resp.ok) return null;
+          return resp.blob();
+        })
+        .then(function(blob) {
+          if (!blob || !blob.type || blob.type.indexOf("image/") !== 0 || blob.type.indexOf("svg") !== -1) {
+            return null;
+          }
+          if (blob.size > 4 * 1024 * 1024) return null;
+          return new Promise(function(resolve) {
+            var reader = new FileReader();
+            reader.onloadend = function() {
+              var res = typeof reader.result === "string" ? reader.result : null;
+              resolve(res && res.indexOf("data:image/") === 0 ? res : null);
+            };
+            reader.onerror = function() { resolve(null); };
+            reader.readAsDataURL(blob);
+          });
+        })
+        .catch(function() { return null; });
+    }
+
+    function prepareImagesInDom() {
+      var imgs = queryAllDeep(document, "share-turn-viewer img, user-query img, model-response img, message-content img, .markdown img, response-container img");
+      if (!imgs.length) return Promise.resolve();
+
+      var tasks = imgs.map(function(img) {
+        if (!img || isExcludedChromeElement(img)) return Promise.resolve();
+        var rawSrc = resolveRawImgSrc(img);
+        if (!rawSrc || isAvatarOrUiIcon(img, rawSrc)) {
+          img.setAttribute("data-gc-skip-img", "1");
+          return Promise.resolve();
+        }
+        return waitForImageReady(img, 2500).then(function() {
+          var liveSrc = resolveRawImgSrc(img) || rawSrc;
+          if (!liveSrc || isAvatarOrUiIcon(img, liveSrc) || isSmallOrBrokenImage(img)) {
+            img.setAttribute("data-gc-skip-img", "1");
+            return;
+          }
+          if (liveSrc.indexOf("data:image/") === 0) {
+            img.setAttribute("data-gc-resolved-src", liveSrc);
+            return;
+          }
+          var fromCanvas = tryCanvasToDataUrl(img);
+          if (fromCanvas) {
+            img.setAttribute("data-gc-resolved-src", fromCanvas);
+            return;
+          }
+          return tryFetchToDataUrl(liveSrc).then(function(fromFetch) {
+            if (fromFetch) {
+              img.setAttribute("data-gc-resolved-src", fromFetch);
+            } else if (/^https?:\/\//i.test(liveSrc)) {
+              img.setAttribute("data-gc-resolved-src", liveSrc);
+            } else {
+              img.setAttribute("data-gc-skip-img", "1");
+            }
+          });
+        });
+      });
+
+      return Promise.race([
+        Promise.all(tasks),
+        new Promise(function(resolve) { setTimeout(resolve, 4500); })
+      ]);
+    }
+
+    function getImgMarkdown(img) {
+      if (!img || img.getAttribute("data-gc-skip-img") === "1") return "";
+      var resolved = img.getAttribute("data-gc-resolved-src") || "";
+      if (!resolved) {
+        var raw = resolveRawImgSrc(img);
+        if (!raw || isAvatarOrUiIcon(img, raw) || isSmallOrBrokenImage(img)) return "";
+        resolved = raw;
+      }
+      if (!/^(?:data:image\/|https?:\/\/)/i.test(resolved)) return "";
+      return "\n\n![](" + resolved + ")\n\n";
+    }
+
+    function extractUserTurnMarkdown(userEl) {
+      if (!userEl) return "";
+      var text = "";
+
+      // Priority 1: innermost .query-text-line nodes joined by newline
+      var lineNodes = filterInnermostNodes(queryAllDeep(userEl, ".query-text-line"));
+      if (lineNodes.length > 0) {
+        var lines = [];
+        lineNodes.forEach(function(ln) {
+          var cleanClone = cloneWithoutHidden(ln);
+          var t = (cleanClone.innerText || cleanClone.textContent || "").trim();
+          if (t && !isBoilerplateText(t)) lines.push(t);
+        });
+        text = lines.join("\n");
+      }
+
+      // Priority 2: innermost .query-text container (never concatenate outer <user-query>)
+      if (!text) {
+        var qtNodes = filterInnermostNodes(queryAllDeep(userEl, ".query-text"));
+        if (qtNodes.length > 0) {
+          var qtParts = [];
+          qtNodes.forEach(function(qt) {
+            var cleanClone = cloneWithoutHidden(qt);
+            var t = (cleanClone.innerText || cleanClone.textContent || "").trim();
+            if (t && !isBoilerplateText(t)) qtParts.push(t);
+          });
+          text = qtParts.join("\n");
+        }
+      }
+
+      // Priority 3: clone userEl directly after stripping accessibility/hidden elements
+      if (!text) {
+        var fallbackClone = cloneWithoutHidden(userEl);
+        text = (fallbackClone.innerText || fallbackClone.textContent || "").trim();
+      }
+
+      text = cleanUserPromptString(text);
+
+      // Preserve any valid user-attached content images inside <user-query>
+      var imgMdList = [];
+      var userImgs = queryAllDeep(userEl, "img");
+      userImgs.forEach(function(img) {
+        var mdImg = getImgMarkdown(img).trim();
+        if (mdImg && imgMdList.indexOf(mdImg) === -1) {
+          imgMdList.push(mdImg);
+        }
+      });
+
+      if (text && imgMdList.length) {
+        return text + "\n\n" + imgMdList.join("\n\n");
+      }
+      if (text) return text;
+      if (imgMdList.length) return imgMdList.join("\n\n");
+      return "";
+    }
+
     function extractTableMarkdown(tableEl) {
       var rows = Array.prototype.slice.call(tableEl.querySelectorAll("tr"));
       if (!rows.length) return "";
@@ -469,6 +908,13 @@ object ShareLinkExtractor {
         if (isExcludedChromeElement(node)) return;
 
         var tag = node.tagName.toLowerCase();
+
+        // Content image (inlined Data URI or verified HTTPS fallback)
+        if (tag === "img") {
+          var imgMd = getImgMarkdown(node);
+          if (imgMd) out.push(imgMd);
+          return;
+        }
 
         // Code block (also handles Gemini custom <code-block>)
         if (tag === "code-block") {
@@ -605,7 +1051,6 @@ object ShareLinkExtractor {
 
       walk(root);
 
-      // Strip boilerplate disclaimer lines while preserving all real content
       var lines = out.join("").replace(/[ \t]+\n/g, "\n").split("\n");
       var cleanedLines = lines.filter(function(line) {
         var trimmed = line.trim();
@@ -625,7 +1070,7 @@ object ShareLinkExtractor {
           var qNodes = filterTopLevelNodes(queryAllDeep(viewer, "user-query, .query-text, [data-test-id='user-query'], [data-message-author-role='user']"));
           var rNodes = filterTopLevelNodes(queryAllDeep(viewer, "model-response, message-content, .model-response-text, .markdown, [data-test-id='model-response'], [data-message-author-role='model']"));
           qNodes.forEach(function(q) {
-            var md = nodeToMarkdown(q);
+            var md = extractUserTurnMarkdown(q);
             if (md && !isBoilerplateText(md)) turns.push({ role: "USER", markdown: md });
           });
           rNodes.forEach(function(r) {
@@ -662,7 +1107,7 @@ object ShareLinkExtractor {
             testId === "user-query" ||
             cls.indexOf("query-text") !== -1;
 
-          var md = nodeToMarkdown(el);
+          var md = isUser ? extractUserTurnMarkdown(el) : nodeToMarkdown(el);
           if (md && !isBoilerplateText(md)) {
             turns.push({ role: isUser ? "USER" : "MODEL", markdown: md });
           }
@@ -682,13 +1127,46 @@ object ShareLinkExtractor {
     }
 
     function totalTurnChars(turns) {
-      return turns.reduce(function(sum, t) { return sum + (t.markdown ? t.markdown.length : 0); }, 0);
+      return turns.reduce(function(sum, t) {
+        var plain = String(t.markdown || "").replace(/!\[[^\]]*\]\([^)]+\)/g, "").trim();
+        return sum + plain.length;
+      }, 0);
     }
 
-    function extractTitle() {
+    function hasAnyTurnImage(turns) {
+      return turns.some(function(t) {
+        return /!\[[^\]]*\]\([^)]+\)/.test(String(t.markdown || ""));
+      });
+    }
+
+    function isGenericTitle(t) {
+      var s = String(t || "").trim();
+      if (!s) return true;
+      if (/直接体验\s*Google\s*AI/i.test(s) || /体验\s*Google\s*AI/i.test(s)) return true;
+      if (/direct\s+access\s+to\s+Google\s+AI/i.test(s) || /Chat\s+with\s+Google\s+AI/i.test(s)) return true;
+      if (/^(?:Google\s+)?Gemini$/i.test(s)) return true;
+      return false;
+    }
+
+    function extractTitle(turns) {
       var titleEl = document.querySelector("h1.share-title, .conversation-title, [data-test-id='conversation-title']");
       var rawTitle = titleEl ? (titleEl.textContent || "").trim() : (document.title || "");
-      return rawTitle.replace(/\s*[-|]\s*Gemini\s*$/i, "").trim();
+      var cleaned = rawTitle.replace(/\s*[-—–|]\s*(?:Google\s+)?Gemini\s*$/i, "").trim();
+      if (!isGenericTitle(cleaned)) {
+        return cleaned;
+      }
+      if (turns && turns.length) {
+        for (var i = 0; i < turns.length; i++) {
+          if (turns[i].role === "USER") {
+            var plain = String(turns[i].markdown || "")
+              .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (plain) return plain.slice(0, 18).trim();
+          }
+        }
+      }
+      return "";
     }
 
     function triggerLazyScroll() {
@@ -707,7 +1185,8 @@ object ShareLinkExtractor {
   /**
    * Automatic polling extractor:
    * - Polls every 400ms (max 15s) until real conversation turn nodes appear with > 20 chars.
-   * - Scrolls once to wake lazy-loaded turns, then waits 800ms until total length stabilizes.
+   * - Scrolls once to wake lazy-loaded turns, waits 800ms until total length stabilizes,
+   *   then waits/inlines content images to Base64 Data URIs before emitting final JSON.
    */
   private const val POLLING_EXTRACTION_SCRIPT = """
     (function() {
@@ -722,36 +1201,48 @@ object ShareLinkExtractor {
       var STABILIZE_WAIT_MS = 800;
 
       var foundFirstContent = false;
+      var finalizing = false;
       var lastTotalLen = 0;
       var stableSince = 0;
       var pollTimer = null;
 
-      function complete(turns) {
+      function complete() {
+        if (finalizing) return;
+        finalizing = true;
         if (pollTimer) clearInterval(pollTimer);
-        window.__gcPollerRunning = false;
-        try {
-          window.ShareExtractorBridge.onExtracted(JSON.stringify({
-            title: extractTitle(),
-            turns: turns
-          }));
-        } catch (err) {
+        prepareImagesInDom().then(function() {
+          window.__gcPollerRunning = false;
+          var finalTurns = collectConversationTurns();
+          try {
+            window.ShareExtractorBridge.onExtracted(JSON.stringify({
+              title: extractTitle(finalTurns),
+              turns: finalTurns
+            }));
+          } catch (err) {
+            window.ShareExtractorBridge.onFailed(String(err));
+          }
+        }).catch(function(err) {
+          window.__gcPollerRunning = false;
           window.ShareExtractorBridge.onFailed(String(err));
-        }
+        });
       }
 
       function fail(reason) {
+        if (finalizing) return;
+        finalizing = true;
         if (pollTimer) clearInterval(pollTimer);
         window.__gcPollerRunning = false;
         window.ShareExtractorBridge.onFailed(reason);
       }
 
       function tick() {
+        if (finalizing) return;
         var now = Date.now();
         var elapsed = now - startedAt;
         var turns = collectConversationTurns();
         var totalLen = totalTurnChars(turns);
 
-        if (turns.length > 0 && totalLen > 20) {
+        if (turns.length > 0 && (totalLen > 20 || hasAnyTurnImage(turns))) {
           if (!foundFirstContent) {
             foundFirstContent = true;
             lastTotalLen = totalLen;
@@ -768,14 +1259,14 @@ object ShareLinkExtractor {
           }
 
           if (now - stableSince >= STABILIZE_WAIT_MS) {
-            complete(turns);
+            complete();
             return;
           }
         }
 
         if (elapsed >= MAX_WAIT_MS) {
-          if (turns.length > 0 && totalLen > 20) {
-            complete(turns);
+          if (turns.length > 0 && (totalLen > 20 || hasAnyTurnImage(turns))) {
+            complete();
           } else {
             fail("Timed out waiting for conversation body");
           }
@@ -788,17 +1279,27 @@ object ShareLinkExtractor {
   """
 
   /**
-   * Immediate one-shot extraction script executed by the visual fallback bottom sheet when
+   * Async one-shot extraction script executed by the visual fallback bottom sheet when
    * the user taps "提取当前页面对话" after dismissing cookie prompts or letting the page load.
+   * Waits/inlines content images and delivers JSON via window.ShareExtractorBridge.
    */
   const val MANUAL_EXTRACT_NOW_SCRIPT = """
     (function() {
       $SHARED_EXTRACTOR_CORE_JS
       triggerLazyScroll();
-      var turns = collectConversationTurns();
-      return JSON.stringify({
-        title: extractTitle(),
-        turns: turns
+      prepareImagesInDom().then(function() {
+        var turns = collectConversationTurns();
+        var payload = JSON.stringify({
+          title: extractTitle(turns),
+          turns: turns
+        });
+        if (window.ShareExtractorBridge && window.ShareExtractorBridge.onExtracted) {
+          window.ShareExtractorBridge.onExtracted(payload);
+        }
+      }).catch(function(err) {
+        if (window.ShareExtractorBridge && window.ShareExtractorBridge.onFailed) {
+          window.ShareExtractorBridge.onFailed(String(err));
+        }
       });
     })();
   """
