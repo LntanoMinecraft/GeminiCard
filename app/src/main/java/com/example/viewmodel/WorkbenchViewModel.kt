@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.PreferencesRepository
 import com.example.export.MediaShareHelper
 import com.example.export.SmartPaginator
@@ -39,6 +40,7 @@ enum class HapticSignal {
 data class ShareExtractError(
   val url: String,
   val reason: String,
+  val isInvalidShareLink: Boolean = false,
 )
 
 data class WorkbenchUiState(
@@ -268,9 +270,33 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
   }
 
+  private fun reportInvalidShareLink(url: String) {
+    extractJob?.cancel()
+    extractJob = null
+    val guidance = getApplication<Application>().getString(R.string.extract_invalid_share_link)
+    _uiState.update {
+      it.copy(
+        isExtractingLink = false,
+        extractionError = ShareExtractError(
+          url = url,
+          reason = guidance,
+          isInvalidShareLink = true,
+        ),
+        manualCopyUrl = null,
+        statusMessage = guidance,
+      )
+    }
+    _hapticSignals.tryEmit(HapticSignal.REJECT)
+  }
+
   fun importMarkdown(rawText: String, title: String) {
     val trimmed = rawText.trim()
     if (trimmed.isEmpty()) return
+    val privateAppUrl = ShareLinkExtractor.extractStandalonePrivateAppUrl(trimmed)
+    if (privateAppUrl != null) {
+      reportInvalidShareLink(privateAppUrl)
+      return
+    }
     val shareUrl = ShareLinkExtractor.extractStandaloneShareUrl(trimmed)
     if (shareUrl != null) {
       extractShareLink(shareUrl, fallbackTitle = title)
@@ -308,15 +334,20 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
       )
     }
 
+    val privateAppUrl = ShareLinkExtractor.extractPrivateAppUrl(trimmed)
     val shareUrl = ShareLinkExtractor.extractShareUrl(trimmed)
-    if (shareUrl != null) {
-      extractShareLink(shareUrl, fallbackTitle = defaultTitle)
-    } else {
-      importMarkdown(trimmed, title = defaultTitle)
+    when {
+      shareUrl != null -> extractShareLink(shareUrl, fallbackTitle = defaultTitle)
+      privateAppUrl != null -> reportInvalidShareLink(privateAppUrl)
+      else -> importMarkdown(trimmed, title = defaultTitle)
     }
   }
 
   fun extractShareLink(url: String, fallbackTitle: String) {
+    if (ShareLinkExtractor.isPrivateGeminiAppUrl(url)) {
+      reportInvalidShareLink(url)
+      return
+    }
     extractJob?.cancel()
     val job = viewModelScope.launch {
       _uiState.update {
@@ -342,11 +373,18 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             }
             _hapticSignals.tryEmit(HapticSignal.CONFIRM)
           }
+          is ShareExtractResult.InvalidShareLink -> {
+            reportInvalidShareLink(result.url)
+          }
           is ShareExtractResult.Failed -> {
             _uiState.update {
               it.copy(
                 isExtractingLink = false,
-                extractionError = ShareExtractError(result.url, result.reason),
+                extractionError = ShareExtractError(
+                  url = result.url,
+                  reason = result.reason,
+                  isInvalidShareLink = false,
+                ),
                 manualCopyUrl = result.url,
               )
             }

@@ -308,4 +308,34 @@ class GeminiCardCoreTest {
     assertTrue(blocks[1].rawMarkdown.contains("2. 再看尾灯造型"))
     assertTrue(blocks[3].rawMarkdown.startsWith("3. 最后看后保险杠特征"))
   }
+
+  @Test
+  fun shareLinkExtractor_detectsPrivateAppAndInvalidRedirects() {
+    assertEquals(
+      "https://gemini.google.com/app/abcdef123456",
+      ShareLinkExtractor.extractPrivateAppUrl("看看这个 https://gemini.google.com/app/abcdef123456。")
+    )
+    assertEquals(
+      "https://gemini.google.com/u/1/app/abcdef123456",
+      ShareLinkExtractor.extractStandalonePrivateAppUrl("https://gemini.google.com/u/1/app/abcdef123456")
+    )
+    assertTrue(ShareLinkExtractor.isPrivateGeminiAppUrl("https://gemini.google.com/app/xyz"))
+    assertFalse(ShareLinkExtractor.isPrivateGeminiAppUrl("https://gemini.google.com/share/xyz"))
+
+    // Redirected away from /share/ on gemini.google.com -> invalid / expired share link
+    assertTrue(ShareLinkExtractor.isRedirectedAwayFromShare("https://gemini.google.com/app"))
+    assertTrue(ShareLinkExtractor.isRedirectedAwayFromShare("https://gemini.google.com/app/12345"))
+    assertTrue(ShareLinkExtractor.isRedirectedAwayFromShare("https://gemini.google.com/"))
+
+    // Valid public share pages and intermediate redirect/consent/auth gates must NOT be flagged as invalid
+    assertFalse(ShareLinkExtractor.isRedirectedAwayFromShare("https://gemini.google.com/share/deadbeef99"))
+    assertFalse(ShareLinkExtractor.isRedirectedAwayFromShare("https://share.gemini.google/abc123"))
+    assertFalse(ShareLinkExtractor.isRedirectedAwayFromShare("https://g.co/gemini/share/abc123"))
+    assertFalse(ShareLinkExtractor.isRedirectedAwayFromShare("https://consent.google.com/m?continue=https://gemini.google.com/share/abc"))
+    assertFalse(ShareLinkExtractor.isRedirectedAwayFromShare("https://accounts.google.com/v3/signin"))
+
+    assertTrue(ShareLinkExtractor.isGateRedirectUrl("https://consent.google.com/m?continue=https://gemini.google.com/share/abc"))
+    assertTrue(ShareLinkExtractor.isGateRedirectUrl("https://accounts.google.com/ServiceLogin"))
+    assertFalse(ShareLinkExtractor.isGateRedirectUrl("https://gemini.google.com/share/abc"))
+  }
 }

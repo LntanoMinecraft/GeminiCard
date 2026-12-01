@@ -9,12 +9,14 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -31,6 +33,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import kotlin.coroutines.resume
 import kotlin.math.max
@@ -39,6 +42,7 @@ import kotlin.math.roundToInt
 
 sealed interface ShareExtractResult {
   data class Success(val document: ChatDocument) : ShareExtractResult
+  data class InvalidShareLink(val url: String) : ShareExtractResult
   data class Failed(val url: String, val reason: String) : ShareExtractResult
 }
 
@@ -55,6 +59,11 @@ object ShareLinkExtractor {
    */
   private val SHARE_URL_REGEX = Regex(
     """https?://(?:share\.gemini\.google/[^\s<>"'\]\)]+|g\.co/gemini/share/[^\s<>"'\]\)]+|gemini\.google\.com/share/[^\s<>"'\]\)]+)""",
+    RegexOption.IGNORE_CASE,
+  )
+
+  private val PRIVATE_GEMINI_APP_URL_REGEX = Regex(
+    """https?://gemini\.google\.com(?:/u/\d+)?/app(?:/[^\s<>"'\]\)]*)?""",
     RegexOption.IGNORE_CASE,
   )
 
@@ -117,6 +126,58 @@ object ShareLinkExtractor {
     val remaining = text.orEmpty().replace(url, "").trim()
     val looksLikeFullTranscript = remaining.length > 260 || remaining.contains("```")
     return if (looksLikeFullTranscript) null else url
+  }
+
+  fun extractPrivateAppUrl(text: String?): String? {
+    if (text.isNullOrBlank()) return null
+    val raw = PRIVATE_GEMINI_APP_URL_REGEX.find(text)?.value ?: return null
+    return raw.trimEnd { it in TRAILING_PUNCTUATION }
+  }
+
+  fun extractStandalonePrivateAppUrl(text: String?): String? {
+    val url = extractPrivateAppUrl(text) ?: return null
+    val remaining = text.orEmpty().replace(url, "").trim()
+    val looksLikeFullTranscript = remaining.length > 260 || remaining.contains("```")
+    return if (looksLikeFullTranscript) null else url
+  }
+
+  fun isHttpOrHttpsUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    return url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+  }
+
+  fun isPrivateGeminiAppUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    return PRIVATE_GEMINI_APP_URL_REGEX.containsMatchIn(url.trim())
+  }
+
+  /**
+   * Returns true when a redirected URL has landed on gemini.google.com without a `/share/` path
+   * (e.g. `/app/...` or blank home `/`), meaning the share link is private, expired, or invalid.
+   */
+  fun isRedirectedAwayFromShare(url: String?): Boolean {
+    if (!isHttpOrHttpsUrl(url)) return false
+    val uri = runCatching { URI(url!!.trim()) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase().orEmpty()
+    val path = uri.path?.lowercase().orEmpty()
+    if (host == "gemini.google.com") {
+      return !path.contains("/share/")
+    }
+    return false
+  }
+
+  /**
+   * Returns true when the page is currently on a Google consent or account sign-in gate
+   * where user interaction in the visible sheet is required.
+   */
+  fun isGateRedirectUrl(url: String?): Boolean {
+    if (!isHttpOrHttpsUrl(url)) return false
+    val uri = runCatching { URI(url!!.trim()) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase().orEmpty()
+    return host == "consent.google.com" ||
+      host.endsWith(".consent.google.com") ||
+      host == "accounts.google.com" ||
+      host.endsWith(".accounts.google.com")
   }
 
   /**
@@ -481,18 +542,24 @@ object ShareLinkExtractor {
     }
   }
 
+  @Suppress("DEPRECATION")
   @SuppressLint("SetJavaScriptEnabled")
   fun configureExtractorWebView(webView: WebView) {
     webView.settings.apply {
       javaScriptEnabled = true
       domStorageEnabled = true
+      databaseEnabled = true
+      useWideViewPort = true
+      loadWithOverviewMode = true
+      javaScriptCanOpenWindowsAutomatically = true
+      setSupportMultipleWindows(true)
       loadsImagesAutomatically = true
       blockNetworkImage = false
       mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
       cacheMode = WebSettings.LOAD_DEFAULT
       val defaultUa = userAgentString.orEmpty()
       userAgentString = if (defaultUa.isNotBlank()) {
-        defaultUa.replace("; wv", "").replace("Version/4.0 ", "")
+        defaultUa.replace("; wv", "")
       } else {
         CHROME_MOBILE_UA
       }
@@ -500,6 +567,68 @@ object ShareLinkExtractor {
     val cookieManager = CookieManager.getInstance()
     cookieManager.setAcceptCookie(true)
     cookieManager.setAcceptThirdPartyCookies(webView, true)
+  }
+
+  /**
+   * Captures `target="_blank"` / `window.open(...)` popups (such as Gemini's Sign-In button)
+   * via a temporary WebView and redirects them back into [parentWebView].
+   */
+  fun createPopupRedirectWebChromeClient(
+    parentWebView: WebView,
+    onUrlChanged: ((String) -> Unit)? = null,
+  ): WebChromeClient = object : WebChromeClient() {
+    override fun onCreateWindow(
+      view: WebView?,
+      isDialog: Boolean,
+      isUserGesture: Boolean,
+      resultMsg: Message?,
+    ): Boolean {
+      val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+      val ctx = view?.context ?: parentWebView.context
+      val tempWebView = WebView(ctx).apply {
+        var handled = false
+        val destroySelf = Runnable {
+          if (!handled) {
+            handled = true
+          }
+          stopLoading()
+          destroy()
+        }
+        postDelayed(destroySelf, 10_000L)
+
+        fun redirectToParent(targetUrl: String?): Boolean {
+          if (handled) return true
+          if (isHttpOrHttpsUrl(targetUrl)) {
+            handled = true
+            removeCallbacks(destroySelf)
+            val resolved = targetUrl!!
+            parentWebView.post {
+              onUrlChanged?.invoke(resolved)
+              parentWebView.loadUrl(resolved)
+            }
+            post {
+              stopLoading()
+              destroy()
+            }
+          }
+          return true
+        }
+
+        webViewClient = object : WebViewClient() {
+          override fun shouldOverrideUrlLoading(
+            view: WebView?,
+            request: WebResourceRequest?,
+          ): Boolean = redirectToParent(request?.url?.toString())
+
+          override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            redirectToParent(url)
+          }
+        }
+      }
+      transport.webView = tempWebView
+      resultMsg.sendToTarget()
+      return true
+    }
   }
 
   /**
@@ -526,12 +655,17 @@ object ShareLinkExtractor {
     url: String,
     fallbackTitle: String,
   ): ShareExtractResult {
+    if (isPrivateGeminiAppUrl(url)) {
+      return ShareExtractResult.InvalidShareLink(url)
+    }
     val rawResult = extractFromWebViewOnMain(context, url, fallbackTitle)
     return when (rawResult) {
       is ShareExtractResult.Success -> {
-        val inlinedDoc = inlineRemoteImagesInDocument(rawResult.document, refererUrl = url)
+        val referer = rawResult.document.sourceUrl?.takeIf { isHttpOrHttpsUrl(it) } ?: url
+        val inlinedDoc = inlineRemoteImagesInDocument(rawResult.document, refererUrl = referer)
         ShareExtractResult.Success(inlinedDoc)
       }
+      is ShareExtractResult.InvalidShareLink -> rawResult
       is ShareExtractResult.Failed -> rawResult
     }
   }
@@ -542,8 +676,11 @@ object ShareLinkExtractor {
     url: String,
     fallbackTitle: String,
   ): ShareExtractResult = withContext(Dispatchers.Main) {
-    if (!url.startsWith("https://") && !url.startsWith("http://")) {
+    if (!isHttpOrHttpsUrl(url)) {
       return@withContext ShareExtractResult.Failed(url, "Invalid URL scheme")
+    }
+    if (isPrivateGeminiAppUrl(url)) {
+      return@withContext ShareExtractResult.InvalidShareLink(url)
     }
 
     suspendCancellableCoroutine<ShareExtractResult> { cont ->
@@ -562,7 +699,19 @@ object ShareLinkExtractor {
       // so Chromium does not throttle timers or Angular lazy-loaded turn rendering.
       var passthroughHost: PassthroughWebViewHost? = null
       var webView: WebView? = WebView(hostContext)
+      var lastLoadedUrl: String = url
       var finished = false
+      var invalidRedirectCheck: Runnable? = null
+      var gateFallbackCheck: Runnable? = null
+
+      fun currentFinalUrl(): String {
+        val liveUrl = runCatching { webView?.url }.getOrNull()
+        return when {
+          isHttpOrHttpsUrl(liveUrl) -> liveUrl!!
+          isHttpOrHttpsUrl(lastLoadedUrl) -> lastLoadedUrl
+          else -> url
+        }
+      }
 
       fun cleanup() {
         mainHandler.removeCallbacksAndMessages(null)
@@ -586,8 +735,44 @@ object ShareLinkExtractor {
         if (cont.isActive) cont.resume(result)
       }
 
+      fun inspectRedirectState(candidateUrl: String?) {
+        if (finished || !isHttpOrHttpsUrl(candidateUrl)) return
+        val resolved = candidateUrl!!
+        lastLoadedUrl = resolved
+
+        invalidRedirectCheck?.let { mainHandler.removeCallbacks(it) }
+        invalidRedirectCheck = null
+        gateFallbackCheck?.let { mainHandler.removeCallbacks(it) }
+        gateFallbackCheck = null
+
+        if (isRedirectedAwayFromShare(resolved)) {
+          val check = Runnable {
+            val finalUrl = currentFinalUrl()
+            if (!finished && isRedirectedAwayFromShare(finalUrl)) {
+              finish(ShareExtractResult.InvalidShareLink(finalUrl))
+            }
+          }
+          invalidRedirectCheck = check
+          mainHandler.postDelayed(check, 500L)
+        } else if (isGateRedirectUrl(resolved)) {
+          val check = Runnable {
+            val finalUrl = currentFinalUrl()
+            if (!finished && isGateRedirectUrl(finalUrl)) {
+              finish(ShareExtractResult.Failed(finalUrl, "Consent or sign-in required"))
+            }
+          }
+          gateFallbackCheck = check
+          mainHandler.postDelayed(check, 2_800L)
+        }
+      }
+
       val timeoutRunnable = Runnable {
-        finish(ShareExtractResult.Failed(url, "Timeout waiting for conversation turns"))
+        val finalUrl = currentFinalUrl()
+        if (isRedirectedAwayFromShare(finalUrl)) {
+          finish(ShareExtractResult.InvalidShareLink(finalUrl))
+        } else {
+          finish(ShareExtractResult.Failed(finalUrl, "Timeout waiting for conversation turns"))
+        }
       }
       mainHandler.postDelayed(timeoutRunnable, 15_500L)
 
@@ -598,9 +783,14 @@ object ShareLinkExtractor {
       val bridge = ExtractorBridge(
         onPayload = { payloadJson ->
           mainHandler.post {
-            val doc = parseExtractedJson(payloadJson, url, fallbackTitle)
+            val finalUrl = currentFinalUrl()
+            val doc = parseExtractedJson(payloadJson, finalUrl, fallbackTitle)
             if (doc == null) {
-              finish(ShareExtractResult.Failed(url, "No conversation turns found"))
+              if (isRedirectedAwayFromShare(finalUrl)) {
+                finish(ShareExtractResult.InvalidShareLink(finalUrl))
+              } else {
+                finish(ShareExtractResult.Failed(finalUrl, "No conversation turns found"))
+              }
             } else {
               finish(ShareExtractResult.Success(doc))
             }
@@ -608,7 +798,12 @@ object ShareLinkExtractor {
         },
         onError = { err ->
           mainHandler.post {
-            finish(ShareExtractResult.Failed(url, err))
+            val finalUrl = currentFinalUrl()
+            if (isRedirectedAwayFromShare(finalUrl)) {
+              finish(ShareExtractResult.InvalidShareLink(finalUrl))
+            } else {
+              finish(ShareExtractResult.Failed(finalUrl, err))
+            }
           }
         }
       )
@@ -646,16 +841,45 @@ object ShareLinkExtractor {
       }
 
       wv.addJavascriptInterface(bridge, "ShareExtractorBridge")
+      wv.webChromeClient = createPopupRedirectWebChromeClient(
+        parentWebView = wv,
+        onUrlChanged = { nextUrl -> inspectRedirectState(nextUrl) },
+      )
       wv.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(
           view: WebView?,
           request: WebResourceRequest?,
-        ): Boolean = false
+        ): Boolean {
+          val target = request?.url?.toString()
+          return if (isHttpOrHttpsUrl(target)) {
+            if (!target.isNullOrBlank()) {
+              lastLoadedUrl = target
+            }
+            false
+          } else {
+            true
+          }
+        }
+
+        override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: Bitmap?) {
+          super.onPageStarted(view, startedUrl, favicon)
+          if (isHttpOrHttpsUrl(startedUrl)) {
+            lastLoadedUrl = startedUrl!!
+          }
+        }
+
+        override fun doUpdateVisitedHistory(view: WebView?, updatedUrl: String?, isReload: Boolean) {
+          super.doUpdateVisitedHistory(view, updatedUrl, isReload)
+          inspectRedirectState(updatedUrl)
+        }
 
         override fun onPageFinished(view: WebView?, loadedUrl: String?) {
           super.onPageFinished(view, loadedUrl)
           if (loadedUrl.isNullOrBlank() || loadedUrl == "about:blank") return
-          view?.evaluateJavascript(POLLING_EXTRACTION_SCRIPT, null)
+          inspectRedirectState(loadedUrl)
+          if (!finished && !isRedirectedAwayFromShare(loadedUrl) && !isGateRedirectUrl(loadedUrl)) {
+            view?.evaluateJavascript(POLLING_EXTRACTION_SCRIPT, null)
+          }
         }
 
         override fun onReceivedError(
@@ -664,7 +888,12 @@ object ShareLinkExtractor {
           error: WebResourceError?,
         ) {
           if (request?.isForMainFrame == true) {
-            finish(ShareExtractResult.Failed(url, error?.description?.toString() ?: "Network error"))
+            finish(
+              ShareExtractResult.Failed(
+                currentFinalUrl(),
+                error?.description?.toString() ?: "Network error",
+              )
+            )
           }
         }
       }

@@ -1,10 +1,15 @@
 package com.example.ui
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -19,10 +24,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -386,6 +391,7 @@ fun WorkbenchScreen(
 
       // Share-Link Extraction Failure Fallback Card (Borderless Tonal)
       uiState.extractionError?.let { error ->
+        val openLinkFailedMsg = stringResource(R.string.about_open_link_failed)
         Surface(
           shape = RoundedCornerShape(22.dp),
           color = MaterialTheme.colorScheme.surfaceContainer,
@@ -399,7 +405,13 @@ fun WorkbenchScreen(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
-                text = stringResource(R.string.extract_failed_title),
+                text = stringResource(
+                  if (error.isInvalidShareLink) {
+                    R.string.extract_invalid_share_link_title
+                  } else {
+                    R.string.extract_failed_title
+                  }
+                ),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
@@ -416,7 +428,13 @@ fun WorkbenchScreen(
               }
             }
             Text(
-              text = stringResource(R.string.extract_failed_desc),
+              text = stringResource(
+                if (error.isInvalidShareLink) {
+                  R.string.extract_invalid_share_link
+                } else {
+                  R.string.extract_failed_desc
+                }
+              ),
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -446,7 +464,14 @@ fun WorkbenchScreen(
               FilledTonalButton(
                 onClick = {
                   haptics.click()
-                  viewModel.openManualCopyBrowser(error.url)
+                  if (error.isInvalidShareLink) {
+                    openUrlInExternalBrowser(context, error.url) {
+                      haptics.reject()
+                      viewModel.showMessage(openLinkFailedMsg)
+                    }
+                  } else {
+                    viewModel.openManualCopyBrowser(error.url)
+                  }
                 },
                 colors = ButtonDefaults.filledTonalButtonColors(
                   containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -460,7 +485,15 @@ fun WorkbenchScreen(
                   modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(stringResource(R.string.action_copy_manual))
+                Text(
+                  stringResource(
+                    if (error.isInvalidShareLink) {
+                      R.string.action_open_in_browser
+                    } else {
+                      R.string.action_copy_manual
+                    }
+                  )
+                )
               }
             }
           }
@@ -758,7 +791,9 @@ private fun ImportContentDialog(
               val clip = onReadClipboard()
               if (clip.isNullOrBlank()) {
                 onEmptyClipboard()
-              } else if (ShareLinkExtractor.extractStandaloneShareUrl(clip) != null) {
+              } else if (ShareLinkExtractor.extractStandaloneShareUrl(clip) != null ||
+                ShareLinkExtractor.extractStandalonePrivateAppUrl(clip) != null
+              ) {
                 onImport(title, clip)
               } else {
                 rawText = clip
@@ -818,7 +853,7 @@ private fun ImportContentDialog(
   )
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VisualShareExtractorSheet(
@@ -829,13 +864,16 @@ private fun VisualShareExtractorSheet(
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val context = LocalContext.current
   val haptics = LocalAppHaptics.current
   val latestHaptics by rememberUpdatedState(haptics)
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
   var sheetWebView by remember { mutableStateOf<WebView?>(null) }
+  var currentLoadedUrl by remember(url) { mutableStateOf(url) }
   var localHint by remember { mutableStateOf<String?>(null) }
   var isRunningManualExtract by remember { mutableStateOf(false) }
   val noContentHint = stringResource(R.string.manual_extract_no_content)
+  val openLinkFailedMsg = stringResource(R.string.about_open_link_failed)
 
   DisposableEffect(Unit) {
     onDispose {
@@ -857,52 +895,92 @@ private fun VisualShareExtractorSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .fillMaxHeight(0.85f)
         .navigationBarsPadding()
-        .padding(horizontal = 16.dp, vertical = 8.dp),
+        .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text = stringResource(R.string.manual_browser_title),
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
           Text(
-            text = stringResource(R.string.manual_browser_hint),
+            text = currentLoadedUrl,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("visual_sheet_current_url"),
           )
         }
-        Spacer(modifier = Modifier.width(8.dp))
         TextButton(
-          onClick = onImportClipboard,
-          modifier = Modifier.testTag("manual_browser_import_clipboard"),
+          onClick = {
+            haptics.click()
+            openUrlInExternalBrowser(context, currentLoadedUrl) {
+              haptics.reject()
+              localHint = openLinkFailedMsg
+            }
+          },
+          modifier = Modifier.testTag("visual_sheet_open_browser_button"),
         ) {
-          Text(stringResource(R.string.action_paste))
+          Icon(
+            imageVector = Icons.Outlined.OpenInBrowser,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = stringResource(R.string.action_open_in_browser),
+            maxLines = 1,
+          )
         }
       }
 
-      Spacer(modifier = Modifier.height(10.dp))
+      Text(
+        text = stringResource(R.string.manual_browser_hint),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+      )
 
       AndroidView(
         modifier = Modifier
           .fillMaxWidth()
-          .heightIn(min = 380.dp, max = 520.dp)
-          .clip(RoundedCornerShape(16.dp)),
+          .weight(1f)
+          .clip(RoundedCornerShape(16.dp))
+          .testTag("visual_sheet_webview"),
         factory = { ctx ->
           WebView(ctx).apply {
+            layoutParams = ViewGroup.LayoutParams(
+              ViewGroup.LayoutParams.MATCH_PARENT,
+              ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
+            setOnTouchListener { v, event ->
+              if (event.action == MotionEvent.ACTION_DOWN) {
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+              }
+              false
+            }
             ShareLinkExtractor.configureExtractorWebView(this)
             val bridge = ShareLinkExtractor.ExtractorBridge(
               onPayload = { payloadJson ->
                 mainHandler.post {
                   mainHandler.removeCallbacksAndMessages(null)
                   isRunningManualExtract = false
-                  val currentUrl = this.url ?: url
-                  val doc = ShareLinkExtractor.parseExtractedJson(payloadJson, currentUrl, defaultTitle)
+                  val activeUrl = this.url?.takeIf { ShareLinkExtractor.isHttpOrHttpsUrl(it) }
+                    ?: currentLoadedUrl
+                  val doc = ShareLinkExtractor.parseExtractedJson(payloadJson, activeUrl, defaultTitle)
                   if (doc != null) {
                     onExtracted(doc)
                   } else {
@@ -921,11 +999,48 @@ private fun VisualShareExtractorSheet(
               },
             )
             addJavascriptInterface(bridge, "ShareExtractorBridge")
+            webChromeClient = ShareLinkExtractor.createPopupRedirectWebChromeClient(
+              parentWebView = this,
+              onUrlChanged = { nextUrl ->
+                mainHandler.post { currentLoadedUrl = nextUrl }
+              },
+            )
             webViewClient = object : WebViewClient() {
               override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?,
-              ): Boolean = false
+              ): Boolean {
+                val target = request?.url?.toString()
+                return if (ShareLinkExtractor.isHttpOrHttpsUrl(target)) {
+                  if (!target.isNullOrBlank()) {
+                    mainHandler.post { currentLoadedUrl = target }
+                  }
+                  false
+                } else {
+                  true
+                }
+              }
+
+              override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, startedUrl, favicon)
+                if (ShareLinkExtractor.isHttpOrHttpsUrl(startedUrl)) {
+                  mainHandler.post { currentLoadedUrl = startedUrl!! }
+                }
+              }
+
+              override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+                super.onPageFinished(view, finishedUrl)
+                if (ShareLinkExtractor.isHttpOrHttpsUrl(finishedUrl)) {
+                  mainHandler.post { currentLoadedUrl = finishedUrl!! }
+                }
+              }
+
+              override fun doUpdateVisitedHistory(view: WebView?, updatedUrl: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, updatedUrl, isReload)
+                if (ShareLinkExtractor.isHttpOrHttpsUrl(updatedUrl)) {
+                  mainHandler.post { currentLoadedUrl = updatedUrl!! }
+                }
+              }
             }
             loadUrl(url)
             sheetWebView = this
@@ -942,45 +1057,94 @@ private fun VisualShareExtractorSheet(
         )
       }
 
-      Spacer(modifier = Modifier.height(12.dp))
+      Spacer(modifier = Modifier.height(10.dp))
 
-      FilledTonalButton(
-        onClick = {
-          val wv = sheetWebView ?: return@FilledTonalButton
-          haptics.click()
-          isRunningManualExtract = true
-          localHint = null
-          mainHandler.removeCallbacksAndMessages(null)
-          mainHandler.postDelayed({
-            if (isRunningManualExtract) {
-              isRunningManualExtract = false
-              latestHaptics.reject()
-              localHint = noContentHint
-            }
-          }, 7_000L)
-          wv.evaluateJavascript(ShareLinkExtractor.MANUAL_EXTRACT_NOW_SCRIPT, null)
-        },
-        enabled = !isRunningManualExtract,
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(48.dp)
-          .testTag("visual_sheet_extract_button"),
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        if (isRunningManualExtract) {
-          CircularProgressIndicator(
-            strokeWidth = 2.dp,
-            modifier = Modifier.size(18.dp),
+        FilledTonalButton(
+          onClick = {
+            val wv = sheetWebView ?: return@FilledTonalButton
+            haptics.click()
+            isRunningManualExtract = true
+            localHint = null
+            mainHandler.removeCallbacksAndMessages(null)
+            mainHandler.postDelayed({
+              if (isRunningManualExtract) {
+                isRunningManualExtract = false
+                latestHaptics.reject()
+                localHint = noContentHint
+              }
+            }, 7_000L)
+            wv.evaluateJavascript(ShareLinkExtractor.MANUAL_EXTRACT_NOW_SCRIPT, null)
+          },
+          enabled = !isRunningManualExtract,
+          modifier = Modifier
+            .weight(1f)
+            .height(48.dp)
+            .testTag("visual_sheet_extract_button"),
+        ) {
+          if (isRunningManualExtract) {
+            CircularProgressIndicator(
+              strokeWidth = 2.dp,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+          }
+          Text(
+            text = stringResource(R.string.action_extract_current_page),
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
-          Spacer(modifier = Modifier.width(8.dp))
         }
-        Text(
-          text = stringResource(R.string.action_extract_current_page),
-          style = MaterialTheme.typography.labelLarge,
-        )
+
+        FilledTonalButton(
+          onClick = onImportClipboard,
+          colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+          ),
+          modifier = Modifier
+            .height(48.dp)
+            .testTag("manual_browser_import_clipboard"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.ContentPaste,
+            contentDescription = stringResource(R.string.action_paste),
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = stringResource(R.string.action_paste),
+            maxLines = 1,
+          )
+        }
       }
 
-      Spacer(modifier = Modifier.height(12.dp))
+      Spacer(modifier = Modifier.height(10.dp))
     }
+  }
+}
+
+private fun openUrlInExternalBrowser(
+  context: Context,
+  url: String,
+  onFailed: () -> Unit,
+) {
+  if (!ShareLinkExtractor.isHttpOrHttpsUrl(url)) {
+    onFailed()
+    return
+  }
+  val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  }
+  try {
+    context.startActivity(intent)
+  } catch (_: ActivityNotFoundException) {
+    onFailed()
   }
 }
 

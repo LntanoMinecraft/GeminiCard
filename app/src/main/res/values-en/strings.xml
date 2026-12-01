@@ -40,8 +40,11 @@
     <string name="extracting_share_link">Extracting shared conversation…</string>
     <string name="extract_failed_title">Unable to auto-extract conversation</string>
     <string name="extract_failed_desc">A prompt or slow connection may be blocking load. Open the page to extract manually.</string>
+    <string name="extract_invalid_share_link_title">Not a public share link</string>
+    <string name="extract_invalid_share_link">Please use a public link from Gemini\'s "Create public link", or copy and paste the reply directly</string>
     <string name="manual_browser_title">Visual page extractor</string>
-    <string name="manual_browser_hint">Dismiss any prompt, then tap below once messages appear</string>
+    <string name="manual_browser_hint">Dismiss any prompt or sign in, then tap below once messages appear</string>
+    <string name="action_open_in_browser">Open in browser</string>
     <string name="action_extract_current_page">Extract conversation from page</string>
     <string name="manual_extract_no_content">No conversation body detected yet — wait for content or dismiss prompts</string>
 
