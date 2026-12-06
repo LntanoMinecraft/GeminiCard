@@ -22,6 +22,7 @@ object MarkdownBlockParser {
   private val TABLE_SEP = Regex("""^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$""")
   private val LIST_LINE = Regex("""^\s*(?:[-*+]|\d+\.)\s+.*$""")
   private val QUOTE_LINE = Regex("""^\s*>\s?.*$""")
+  private val STANDALONE_IMAGE_LINE = Regex("""^\s*!\[([^\]]*)]\(([^)]+)\)\s*$""")
 
   fun formatCurrentDate(): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
@@ -218,6 +219,24 @@ object MarkdownBlockParser {
         continue
       }
 
+      // 0. Standalone Markdown Image (atomic BlockType.IMAGE)
+      val imgMatch = STANDALONE_IMAGE_LINE.matchEntire(line)
+      if (imgMatch != null) {
+        val caption = imgMatch.groupValues[1].trim().takeIf { it.isNotEmpty() }
+        val src = imgMatch.groupValues[2].trim()
+        blocks.add(
+          ContentBlock(
+            id = nextId(),
+            type = BlockType.IMAGE,
+            rawMarkdown = line.trim(),
+            imageUri = src,
+            imageCaption = caption,
+          )
+        )
+        i++
+        continue
+      }
+
       // 1. Fenced code block (atomic)
       val fenceMatch = FENCE_START.matchEntire(line)
       if (fenceMatch != null) {
@@ -336,6 +355,7 @@ object MarkdownBlockParser {
         val cur = lines[i]
         val curTrim = cur.trim()
         val startsStructured = FENCE_START.matches(cur) ||
+          STANDALONE_IMAGE_LINE.matches(cur) ||
           curTrim.startsWith("$$") ||
           curTrim.startsWith("""\[""") ||
           QUOTE_LINE.matches(cur) ||

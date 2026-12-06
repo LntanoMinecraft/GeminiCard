@@ -3,11 +3,15 @@ package com.example
 import com.example.export.SmartPaginator
 import com.example.model.BlockBound
 import com.example.model.BlockType
+import com.example.model.ExportConfig
 import com.example.model.Role
+import com.example.model.ThemePreset
+import com.example.model.isPureImageDocument
 import com.example.model.isShortQuoteCandidate
 import com.example.parser.MarkdownBlockParser
 import com.example.parser.SentenceSplitter
 import com.example.parser.ShareLinkExtractor
+import com.example.renderer.ThemeTokenMapper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -337,5 +341,230 @@ class GeminiCardCoreTest {
     assertTrue(ShareLinkExtractor.isGateRedirectUrl("https://consent.google.com/m?continue=https://gemini.google.com/share/abc"))
     assertTrue(ShareLinkExtractor.isGateRedirectUrl("https://accounts.google.com/ServiceLogin"))
     assertFalse(ShareLinkExtractor.isGateRedirectUrl("https://gemini.google.com/share/abc"))
+  }
+
+  @Test
+  fun markdownParser_parsesStandaloneImagesAsAtomicImageBlocks() {
+    val md = """
+      A: 这是为你绘制的清晨山脉插画：
+
+      ![山脉日出](/cache/card_images/sunrise.jpg)
+
+      画面采用了低饱和的暖杏与冷雾色调。
+    """.trimIndent()
+
+    val doc = MarkdownBlockParser.parseMarkdown(md)
+    assertEquals(1, doc.turns.size)
+    val blocks = doc.turns[0].blocks
+    assertEquals(listOf(BlockType.PARAGRAPH, BlockType.IMAGE, BlockType.PARAGRAPH), blocks.map { it.type })
+    assertEquals("/cache/card_images/sunrise.jpg", blocks[1].imageUri)
+    assertEquals("山脉日出", blocks[1].imageCaption)
+  }
+
+  @Test
+  fun shareLinkExtractor_acceptsPureImageAndMixedImageTextShares() {
+    // Pure image share (no prompt, no text) must succeed as a MODEL turn with BlockType.IMAGE
+    val pureImgPayload = """
+      {
+        "title": "Gemini - 直接体验 Google AI",
+        "turns": [
+          {"role": "MODEL", "markdown": "![](https://lh3.googleusercontent.com/rd-gg-dl/sample_art.png)"}
+        ]
+      }
+    """.trimIndent()
+
+    val pureDoc = ShareLinkExtractor.parseExtractedJson(
+      payloadJson = pureImgPayload,
+      sourceUrl = "https://share.gemini.google/pureimg",
+      fallbackTitle = "Gemini 对话摘录"
+    )
+    requireNotNull(pureDoc)
+    assertEquals(1, pureDoc.turns.size)
+    assertEquals(Role.MODEL, pureDoc.turns[0].role)
+    assertEquals(1, pureDoc.turns[0].blocks.size)
+    assertEquals(BlockType.IMAGE, pureDoc.turns[0].blocks[0].type)
+    assertEquals("https://lh3.googleusercontent.com/rd-gg-dl/sample_art.png", pureDoc.turns[0].blocks[0].imageUri)
+    assertTrue("Pure image share should be detected as pure-image document", pureDoc.isPureImageDocument())
+
+    // Mixed image + companion text in a single turn must preserve both in DOM order
+    val mixedPayload = """
+      {
+        "title": "水彩插画",
+        "turns": [
+          {"role": "USER", "markdown": "画一张极简水彩书房", "fromQueryContainer": true},
+          {"role": "MODEL", "markdown": "好的，已为你生成极简风格的水彩书房插画：\n\n![](https://lh3.googleusercontent.com/rd-gg-dl/study.png)\n\n你可以告诉我是否需要调整光线。"}
+        ]
+      }
+    """.trimIndent()
+    val mixedDoc = ShareLinkExtractor.parseExtractedJson(
+      payloadJson = mixedPayload,
+      sourceUrl = "https://share.gemini.google/mixed",
+      fallbackTitle = "Gemini 对话摘录"
+    )
+    requireNotNull(mixedDoc)
+    assertFalse("Mixed text+image document must not be flagged as pure-image", mixedDoc.isPureImageDocument())
+    assertEquals(2, mixedDoc.turns.size)
+    assertEquals(
+      listOf(BlockType.PARAGRAPH, BlockType.IMAGE, BlockType.PARAGRAPH),
+      mixedDoc.turns[1].blocks.map { it.type }
+    )
+  }
+
+  @Test
+  fun themeTokenMapper_decouplesLightCanvasFromAppDarkMode() {
+    val lightPresets = listOf(
+      ThemePreset.M3_LIGHT,
+      ThemePreset.PAPER,
+      ThemePreset.MIST_EDITORIAL,
+      ThemePreset.WARM_PARCHMENT,
+    )
+    for (preset in lightPresets) {
+      assertFalse(
+        "Light preset $preset must stay light even when App is in dark mode",
+        ThemeTokenMapper.resolveIsDarkCanvas(ExportConfig(theme = preset), appIsDark = true)
+      )
+      assertFalse(
+        "Light preset $preset must stay light in light mode",
+        ThemeTokenMapper.resolveIsDarkCanvas(ExportConfig(theme = preset), appIsDark = false)
+      )
+    }
+
+    val darkPresets = listOf(
+      ThemePreset.M3_DARK,
+      ThemePreset.MONO_DARK,
+      ThemePreset.FOREST_INK,
+      ThemePreset.MIDNIGHT_SLATE,
+    )
+    for (preset in darkPresets) {
+      assertTrue(
+        "Dark preset $preset must stay dark even when App is in light mode",
+        ThemeTokenMapper.resolveIsDarkCanvas(ExportConfig(theme = preset), appIsDark = false)
+      )
+      assertTrue(
+        "Dark preset $preset must stay dark in dark mode",
+        ThemeTokenMapper.resolveIsDarkCanvas(ExportConfig(theme = preset), appIsDark = true)
+      )
+    }
+
+    // ONLY DYNAMIC_AUTO follows app light/dark polarity
+    assertEquals(ThemePreset.DYNAMIC_AUTO, ThemePreset.entries.first())
+    assertTrue(ThemeTokenMapper.resolveIsDarkCanvas(ExportConfig(theme = ThemePreset.DYNAMIC_AUTO), appIsDark = true))
+    assertFalse(ThemeTokenMapper.resolveIsDarkCanvas(ExportConfig(theme = ThemePreset.DYNAMIC_AUTO), appIsDark = false))
+  }
+
+  @Test
+  fun themeTokenMapper_customThemeDerivesHighContrastInk() {
+    assertEquals("#AABBCC", ThemeTokenMapper.normalizeHexOrNull("aabbcc"))
+    assertEquals("#1A73E8", ThemeTokenMapper.normalizeHexOrNull(" #1a73e8 "))
+    assertEquals(null, ThemeTokenMapper.normalizeHexOrNull("#12345"))
+
+    val lightCustom = ThemeTokenMapper.buildCustomCardTheme(
+      canvasHex = "#EEF1F6",
+      cardHex = "#FFFFFF",
+      accentHex = "#1A73E8",
+    )
+    assertFalse(lightCustom.isDarkCanvas)
+    assertTrue(lightCustom.cssVariablesJson.contains("\"--card-text\":\"#1A1C20\""))
+    assertTrue(ThemeTokenMapper.contrastRatio(0x1A1C20, 0xFFFFFF) >= 12.0)
+
+    val darkCustom = ThemeTokenMapper.buildCustomCardTheme(
+      canvasHex = "#0F1420",
+      cardHex = "#12161E",
+      accentHex = "#243447",
+    )
+    assertTrue(darkCustom.isDarkCanvas)
+    assertTrue(darkCustom.cssVariablesJson.contains("\"--card-text\":\"#EDEFF4\""))
+    assertTrue(ThemeTokenMapper.contrastRatio(0xEDEFF4, 0x12161E) >= 12.0)
+  }
+
+  @Test
+  fun shareLinkExtractor_extractsUserPromptImagesInOrderAndSupportsImageOnlyUserTurn() {
+    // 1. Multi-image USER prompt followed by text (images precede text in DOM)
+    val mixedUserPayload = """
+      {
+        "title": "Gemini - 直接体验 Google AI",
+        "turns": [
+          {
+            "role": "USER",
+            "markdown": "![](https://lh3.googleusercontent.com/u/prompt_a.jpg)\n\n![](https://lh3.googleusercontent.com/u/prompt_b.jpg)\n\n对比这两张建筑照片的构图差异",
+            "fromQueryContainer": true
+          },
+          {
+            "role": "MODEL",
+            "markdown": "第一张采用对称中轴构图，第二张则利用前景框架引导视线。"
+          }
+        ]
+      }
+    """.trimIndent()
+
+    val mixedDoc = ShareLinkExtractor.parseExtractedJson(
+      payloadJson = mixedUserPayload,
+      sourceUrl = "https://share.gemini.google/userimg",
+      fallbackTitle = "Gemini 对话摘录"
+    )
+    requireNotNull(mixedDoc)
+    assertEquals(2, mixedDoc.turns.size)
+    assertEquals(Role.USER, mixedDoc.turns[0].role)
+    assertEquals(
+      listOf(BlockType.IMAGE, BlockType.IMAGE, BlockType.PARAGRAPH),
+      mixedDoc.turns[0].blocks.map { it.type }
+    )
+    assertEquals("https://lh3.googleusercontent.com/u/prompt_a.jpg", mixedDoc.turns[0].blocks[0].imageUri)
+    assertEquals("https://lh3.googleusercontent.com/u/prompt_b.jpg", mixedDoc.turns[0].blocks[1].imageUri)
+    assertEquals("对比这两张建筑照片的构图差异", mixedDoc.turns[0].blocks[2].rawMarkdown)
+
+    // 2. Pure-image USER prompt (no prompt text) + MODEL reply
+    val imageOnlyUserPayload = """
+      {
+        "title": "图片识别",
+        "turns": [
+          {"role": "USER", "markdown": "![](https://lh3.googleusercontent.com/u/only_img.png)", "fromQueryContainer": true},
+          {"role": "MODEL", "markdown": "这是一张手绘风格的城市街景速写，画面主体为转角咖啡馆。"}
+        ]
+      }
+    """.trimIndent()
+
+    val imgOnlyDoc = ShareLinkExtractor.parseExtractedJson(
+      payloadJson = imageOnlyUserPayload,
+      sourceUrl = "https://share.gemini.google/userimgonly",
+      fallbackTitle = "Gemini 对话摘录"
+    )
+    requireNotNull(imgOnlyDoc)
+    assertEquals(Role.USER, imgOnlyDoc.turns[0].role)
+    assertEquals(listOf(BlockType.IMAGE), imgOnlyDoc.turns[0].blocks.map { it.type })
+    assertEquals("https://lh3.googleusercontent.com/u/only_img.png", imgOnlyDoc.turns[0].blocks[0].imageUri)
+    assertFalse(imgOnlyDoc.isPureImageDocument())
+  }
+
+  @Test
+  fun smartPaginator_neverSlicesThroughUserImageGridRow() {
+    // Simulate a long card (> 10,000px) with a 2-column USER image grid row spanning [3820, 4120]
+    // right across the 4,000px page boundary (left cell slightly shorter than right cell).
+    val blocks = listOf(
+      BlockBound("header", 0, 120),
+      BlockBound("m0", 160, 1900),
+      BlockBound("m1", 1940, 3760),
+      BlockBound("u_img_left", 3820, 4080),
+      BlockBound("u_img_right", 3820, 4120),
+      BlockBound("u_text", 4140, 4300),
+      BlockBound("m2", 4360, 7400),
+      BlockBound("m3", 7460, 10400),
+    )
+
+    val pages = SmartPaginator.computePages(
+      totalHeightPx = 10_500,
+      blocks = blocks,
+      thresholdPx = 10_000,
+      maxPageHeightPx = 4_000,
+    )
+
+    assertTrue("Expected multi-page split", pages.size >= 3)
+    for (page in pages.dropLast(1)) {
+      val cutY = page.endY
+      for (block in blocks) {
+        val cutsInside = cutY > block.topPx && cutY < block.bottomPx
+        assertFalse("Cut line $cutY must not slice block ${block.id} [${block.topPx}, ${block.bottomPx}]", cutsInside)
+      }
+    }
   }
 }

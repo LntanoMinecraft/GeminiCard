@@ -4,13 +4,9 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
-import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -24,6 +20,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import com.example.GeminiCardApp
+import com.example.data.CardImageStore
+import com.example.model.BlockType
 import com.example.model.ChatDocument
 import com.example.model.Role
 import kotlinx.coroutines.Dispatchers
@@ -31,13 +29,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import kotlin.coroutines.resume
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 sealed interface ShareExtractResult {
@@ -194,6 +188,7 @@ object ShareLinkExtractor {
     val normalized = normalizeUnicodeText(raw).trim()
     if (normalized.isEmpty()) return ""
 
+    val imagesFirst = normalized.startsWith("![")
     val images = mutableListOf<String>()
     val textOnly = MARKDOWN_IMAGE_REGEX.replace(normalized) { match ->
       images.add(match.value)
@@ -223,7 +218,13 @@ object ShareLinkExtractor {
     }
 
     return when {
-      cleaned.isNotEmpty() && images.isNotEmpty() -> cleaned + "\n\n" + images.joinToString("\n\n")
+      cleaned.isNotEmpty() && images.isNotEmpty() -> {
+        if (imagesFirst) {
+          images.joinToString("\n\n") + "\n\n" + cleaned
+        } else {
+          cleaned + "\n\n" + images.joinToString("\n\n")
+        }
+      }
       cleaned.isNotEmpty() -> cleaned
       images.isNotEmpty() -> images.joinToString("\n\n")
       else -> ""
@@ -395,151 +396,99 @@ object ShareLinkExtractor {
   }
 
   /**
-   * Downloads any remaining `https://` / `http://` conversation images on Dispatchers.IO using
-   * WebView session cookies (bypassing browser CORS restrictions) and inlines them as compact
-   * Base64 JPEG Data URIs so both live preview and offline PNG export render them reliably.
+   * Localizes extracted images (both Base64 `data:image/...` URIs and cross-origin `https://` URLs)
+   * on Dispatchers.IO into `cacheDir/card_images/` via [CardImageStore] (carrying WebView session
+   * cookies + standard mobile Chrome UA) so both live WebView previews and offline PNG export render
+   * Gemini creations reliably without CORS issues.
    */
-  suspend fun inlineRemoteImagesInDocument(
+  suspend fun localizeImagesInDocument(
+    context: Context,
     doc: ChatDocument,
     refererUrl: String = "https://gemini.google.com/",
   ): ChatDocument = withContext(Dispatchers.IO) {
-    val remoteUrls = linkedSetOf<String>()
+    val candidateSources = linkedSetOf<String>()
     doc.turns.forEach { turn ->
       turn.blocks.forEach { block ->
-        MARKDOWN_IMAGE_REGEX.findAll(block.rawMarkdown).forEach { match ->
-          val url = match.groupValues[1].trim()
-          if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
-            remoteUrls.add(url)
+        if (block.type == BlockType.IMAGE) {
+          val uri = block.imageUri?.trim().orEmpty()
+          if (uri.startsWith("data:image/", ignoreCase = true) ||
+            uri.startsWith("https://", ignoreCase = true) ||
+            uri.startsWith("http://", ignoreCase = true)
+          ) {
+            candidateSources.add(uri)
+          }
+        } else {
+          MARKDOWN_IMAGE_REGEX.findAll(block.rawMarkdown).forEach { match ->
+            val src = match.groupValues[1].trim()
+            if (src.startsWith("data:image/", ignoreCase = true) ||
+              src.startsWith("https://", ignoreCase = true) ||
+              src.startsWith("http://", ignoreCase = true)
+            ) {
+              candidateSources.add(src)
+            }
           }
         }
       }
     }
-    if (remoteUrls.isEmpty()) return@withContext doc
+    if (candidateSources.isEmpty()) return@withContext doc
 
-    val resolvedMap = mutableMapOf<String, String>()
+    val savedLocalMap = mutableMapOf<String, String>()
     val skippedSmallUrls = mutableSetOf<String>()
 
-    for (imgUrl in remoteUrls) {
-      when (val fetched = fetchAndInlineImage(imgUrl, refererUrl)) {
-        is ImageFetchOutcome.Inlined -> resolvedMap[imgUrl] = fetched.dataUri
-        ImageFetchOutcome.TooSmallIcon -> skippedSmallUrls.add(imgUrl)
-        ImageFetchOutcome.KeepRemoteFallback -> Unit
+    for (src in candidateSources) {
+      val outcome = if (src.startsWith("data:image/", ignoreCase = true)) {
+        CardImageStore.saveDataUriToCache(context, src)
+      } else {
+        CardImageStore.downloadRemoteImageToCache(
+          context = context,
+          imgUrl = src,
+          refererUrl = refererUrl,
+        )
+      }
+      when (outcome) {
+        is CardImageStore.ImageSaveOutcome.Saved -> savedLocalMap[src] = outcome.localFilePath
+        CardImageStore.ImageSaveOutcome.TooSmallIcon -> skippedSmallUrls.add(src)
+        CardImageStore.ImageSaveOutcome.Failed -> Unit
       }
     }
 
-    if (resolvedMap.isEmpty() && skippedSmallUrls.isEmpty()) return@withContext doc
+    if (savedLocalMap.isEmpty() && skippedSmallUrls.isEmpty()) return@withContext doc
 
     val updatedTurns = doc.turns.mapNotNull { turn ->
       val updatedBlocks = turn.blocks.mapNotNull { block ->
-        val updatedMd = MARKDOWN_IMAGE_REGEX.replace(block.rawMarkdown) { match ->
-          val url = match.groupValues[1].trim()
+        if (block.type == BlockType.IMAGE) {
+          val uri = block.imageUri?.trim().orEmpty()
           when {
-            url in skippedSmallUrls -> ""
-            url in resolvedMap -> "![](${resolvedMap[url]})"
-            else -> match.value
+            uri in skippedSmallUrls -> null
+            uri in savedLocalMap -> {
+              val localPath = savedLocalMap[uri]!!
+              val alt = block.imageCaption.orEmpty()
+              block.copy(
+                imageUri = localPath,
+                rawMarkdown = "![$alt]($localPath)",
+              )
+            }
+            else -> block
           }
-        }.trim()
-        if (updatedMd.isEmpty()) null else block.copy(rawMarkdown = updatedMd)
+        } else {
+          val updatedMd = MARKDOWN_IMAGE_REGEX.replace(block.rawMarkdown) { match ->
+            val src = match.groupValues[1].trim()
+            when {
+              src in skippedSmallUrls -> ""
+              src in savedLocalMap -> {
+                val webSrc = CardImageStore.toWebViewSrc(context, savedLocalMap[src]) ?: src
+                "![]($webSrc)"
+              }
+              else -> match.value
+            }
+          }.trim()
+          if (updatedMd.isEmpty()) null else block.copy(rawMarkdown = updatedMd)
+        }
       }
       if (updatedBlocks.isEmpty()) null else turn.copy(blocks = updatedBlocks)
     }
 
     if (updatedTurns.isEmpty()) doc else doc.copy(turns = updatedTurns)
-  }
-
-  private sealed interface ImageFetchOutcome {
-    data class Inlined(val dataUri: String) : ImageFetchOutcome
-    data object TooSmallIcon : ImageFetchOutcome
-    data object KeepRemoteFallback : ImageFetchOutcome
-  }
-
-  private fun fetchAndInlineImage(imgUrl: String, refererUrl: String): ImageFetchOutcome {
-    var conn: HttpURLConnection? = null
-    return try {
-      val cookieManager = runCatching { CookieManager.getInstance() }.getOrNull()
-      val hostCookies = runCatching { cookieManager?.getCookie(imgUrl) }.getOrNull().orEmpty()
-      val geminiCookies = runCatching { cookieManager?.getCookie("https://gemini.google.com") }.getOrNull().orEmpty()
-      val combinedCookies = listOf(hostCookies, geminiCookies)
-        .filter { it.isNotBlank() }
-        .distinct()
-        .joinToString("; ")
-
-      conn = (URL(imgUrl).openConnection() as HttpURLConnection).apply {
-        instanceFollowRedirects = true
-        connectTimeout = 6_000
-        readTimeout = 8_000
-        setRequestProperty("User-Agent", CHROME_MOBILE_UA)
-        setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-        setRequestProperty("Referer", refererUrl.ifBlank { "https://gemini.google.com/" })
-        if (combinedCookies.isNotBlank()) {
-          setRequestProperty("Cookie", combinedCookies)
-        }
-      }
-
-      if (conn.responseCode !in 200..299) {
-        return ImageFetchOutcome.KeepRemoteFallback
-      }
-
-      val contentType = conn.contentType.orEmpty().lowercase()
-      if (contentType.contains("svg") || (contentType.isNotBlank() && !contentType.startsWith("image/"))) {
-        return ImageFetchOutcome.KeepRemoteFallback
-      }
-
-      val maxBytes = 8 * 1024 * 1024
-      val bytes = conn.inputStream.use { input ->
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(16 * 1024)
-        var total = 0
-        while (true) {
-          val read = input.read(buf)
-          if (read <= 0) break
-          total += read
-          if (total > maxBytes) return ImageFetchOutcome.KeepRemoteFallback
-          out.write(buf, 0, read)
-        }
-        out.toByteArray()
-      }
-
-      val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        ?: return ImageFetchOutcome.KeepRemoteFallback
-
-      try {
-        if (decoded.width < 64 || decoded.height < 64) {
-          return ImageFetchOutcome.TooSmallIcon
-        }
-
-        val maxDim = 1600f
-        val scale = min(1f, maxDim / max(decoded.width, decoded.height).toFloat())
-        val dstW = max(1, (decoded.width * scale).roundToInt())
-        val dstH = max(1, (decoded.height * scale).roundToInt())
-
-        val flattened = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
-        try {
-          val canvas = Canvas(flattened)
-          canvas.drawColor(Color.WHITE)
-          if (dstW != decoded.width || dstH != decoded.height) {
-            val scaled = Bitmap.createScaledBitmap(decoded, dstW, dstH, true)
-            canvas.drawBitmap(scaled, 0f, 0f, null)
-            scaled.recycle()
-          } else {
-            canvas.drawBitmap(decoded, 0f, 0f, null)
-          }
-
-          val jpegOut = ByteArrayOutputStream()
-          flattened.compress(Bitmap.CompressFormat.JPEG, 90, jpegOut)
-          val b64 = Base64.encodeToString(jpegOut.toByteArray(), Base64.NO_WRAP)
-          ImageFetchOutcome.Inlined("data:image/jpeg;base64,$b64")
-        } finally {
-          flattened.recycle()
-        }
-      } finally {
-        decoded.recycle()
-      }
-    } catch (_: Throwable) {
-      ImageFetchOutcome.KeepRemoteFallback
-    } finally {
-      conn?.disconnect()
-    }
   }
 
   @Suppress("DEPRECATION")
@@ -558,11 +507,13 @@ object ShareLinkExtractor {
       mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
       cacheMode = WebSettings.LOAD_DEFAULT
       val defaultUa = userAgentString.orEmpty()
-      userAgentString = if (defaultUa.isNotBlank()) {
+      val normalizedUa = if (defaultUa.isNotBlank()) {
         defaultUa.replace("; wv", "")
       } else {
         CHROME_MOBILE_UA
       }
+      userAgentString = normalizedUa
+      CardImageStore.activeWebViewUserAgent = normalizedUa
     }
     val cookieManager = CookieManager.getInstance()
     cookieManager.setAcceptCookie(true)
@@ -662,8 +613,8 @@ object ShareLinkExtractor {
     return when (rawResult) {
       is ShareExtractResult.Success -> {
         val referer = rawResult.document.sourceUrl?.takeIf { isHttpOrHttpsUrl(it) } ?: url
-        val inlinedDoc = inlineRemoteImagesInDocument(rawResult.document, refererUrl = referer)
-        ShareExtractResult.Success(inlinedDoc)
+        val localizedDoc = localizeImagesInDocument(context, rawResult.document, refererUrl = referer)
+        ShareExtractResult.Success(localizedDoc)
       }
       is ShareExtractResult.InvalidShareLink -> rawResult
       is ShareExtractResult.Failed -> rawResult
@@ -1259,41 +1210,92 @@ object ShareLinkExtractor {
 
     function resolveRawImgSrc(img) {
       if (!img) return "";
-      var src = (img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src") || img.getAttribute("data-lazy-src") || "").trim();
+      var src = (img.currentSrc || img.src || img.getAttribute("src") || img.getAttribute("data-src") || img.getAttribute("data-lazy-src") || "").trim();
       if (!src || src === "about:blank" || /^javascript:/i.test(src)) return "";
       if (/^data:image\/svg\+xml/i.test(src) || /\.svg(?:\?|$)/i.test(src)) return "";
       if (/^data:image\/gif;base64,R0lGODlhAQAB/i.test(src)) return "";
       return src;
     }
 
-    function isAvatarOrUiIcon(img, src) {
-      var meta = [
-        img.className || "",
-        img.getAttribute("alt") || "",
-        img.getAttribute("aria-label") || "",
-        img.getAttribute("data-test-id") || "",
-        src || ""
-      ].join(" ").toLowerCase();
+    function isLargeRenderedImage(img) {
+      if (!img) return false;
+      var nw = img.naturalWidth || 0;
+      var nh = img.naturalHeight || 0;
+      if (img.complete && nw >= 150 && nh >= 150) {
+        return true;
+      }
+      var rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+      if (rect.width >= 150 && rect.height >= 150) {
+        if (!img.complete || nw > 0) return true;
+      }
+      return false;
+    }
 
-      if (/(?:avatar|profile[-_]?pic|user[-_]?icon|bard[-_]?avatar|sparkle|favicon|brand[-_]?logo|gstatic\.com\/lamda\/images\/sparkle|googleusercontent\.com\/a\/)/i.test(meta)) {
+    function isInsideTopBarOrFooterChrome(el) {
+      var cur = el;
+      var depth = 0;
+      while (cur && depth < 6 && cur !== document.body && cur !== document.documentElement) {
+        if (cur.nodeType === 1) {
+          var tag = (cur.tagName || "").toLowerCase();
+          var role = (cur.getAttribute("role") || "").toLowerCase();
+          var cls = String(cur.className || "").toLowerCase();
+          if (
+            tag === "header" ||
+            tag === "nav" ||
+            tag === "footer" ||
+            tag === "aside" ||
+            tag === "bard-avatar" ||
+            tag === "mat-toolbar" ||
+            tag === "share-footer" ||
+            tag === "feedback-buttons" ||
+            tag === "message-actions" ||
+            role === "navigation" ||
+            role === "banner" ||
+            role === "contentinfo" ||
+            role === "toolbar" ||
+            /(?:bard-avatar|profile-pic|user-icon|toolbar|navbar|top-bar|action-bar|disclaimer|share-footer)/.test(cls)
+          ) {
+            return true;
+          }
+          try {
+            var cs = window.getComputedStyle(cur);
+            if (cs && (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0)) {
+              return true;
+            }
+          } catch (e) {}
+        }
+        cur = cur.parentNode || cur.host || null;
+        depth++;
+      }
+      return false;
+    }
+
+    function isAvatarOrUiIcon(img, src, allowLargeOverride) {
+      var lowerSrc = String(src || "").toLowerCase();
+      if (/(?:gstatic\.com\/lamda\/images\/sparkle|googleusercontent\.com\/a\/|favicon|\/bard_sparkle|gemini_sparkle|googlelogo)/i.test(lowerSrc)) {
+        return true;
+      }
+      if (isInsideTopBarOrFooterChrome(img)) {
         return true;
       }
 
-      var p = img.parentElement;
-      for (var depth = 0; depth < 3 && p; depth++) {
-        var pTag = (p.tagName || "").toLowerCase();
-        var pCls = String(p.className || "").toLowerCase();
-        if (
-          pTag === "bard-avatar" ||
-          pTag === "mat-toolbar" ||
-          pTag === "share-footer" ||
-          pTag === "feedback-buttons" ||
-          pTag === "message-actions" ||
-          /(?:avatar|profile-pic|user-icon|toolbar|navbar|top-bar|action-bar|disclaimer|footer)/.test(pCls)
-        ) {
+      var clsAndId = [
+        img.className || "",
+        img.getAttribute("data-test-id") || ""
+      ].join(" ").toLowerCase();
+      if (/(?:avatar|profile[-_]?pic|user[-_]?icon|bard[-_]?avatar|favicon|brand[-_]?logo)/i.test(clsAndId)) {
+        return true;
+      }
+
+      // For large (>= 150x150) generated drawings, do NOT filter by alt text (user may have asked Gemini to draw an avatar/logo/sparkle)
+      if (!allowLargeOverride && !isLargeRenderedImage(img)) {
+        var altMeta = [
+          img.getAttribute("alt") || "",
+          img.getAttribute("aria-label") || ""
+        ].join(" ").toLowerCase();
+        if (/(?:avatar|profile[-_]?pic|user[-_]?icon|sparkle|favicon|brand[-_]?logo)/i.test(altMeta)) {
           return true;
         }
-        p = p.parentElement;
       }
 
       return false;
@@ -1336,7 +1338,7 @@ object ShareLinkExtractor {
         }
         function onLoad() { finish(img.naturalWidth > 0); }
         function onErr() { finish(false); }
-        var timer = setTimeout(function() { finish(img.complete && img.naturalWidth > 0); }, timeoutMs || 2500);
+        var timer = setTimeout(function() { finish(img.complete && img.naturalWidth > 0); }, timeoutMs || 3000);
         img.addEventListener("load", onLoad);
         img.addEventListener("error", onErr);
       });
@@ -1347,7 +1349,7 @@ object ShareLinkExtractor {
         var w = img.naturalWidth || 0;
         var h = img.naturalHeight || 0;
         if (w < 64 || h < 64) return null;
-        var maxDim = 1600;
+        var maxDim = 2048;
         var scale = Math.min(1, maxDim / Math.max(w, h));
         var dw = Math.max(1, Math.round(w * scale));
         var dh = Math.max(1, Math.round(h * scale));
@@ -1359,7 +1361,7 @@ object ShareLinkExtractor {
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, dw, dh);
         ctx.drawImage(img, 0, 0, dw, dh);
-        var dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+        var dataUrl = canvas.toDataURL("image/jpeg", 0.92);
         if (dataUrl && dataUrl.indexOf("data:image/") === 0) {
           return dataUrl;
         }
@@ -1368,19 +1370,22 @@ object ShareLinkExtractor {
     }
 
     function tryFetchToDataUrl(src) {
-      if (!src || !/^https?:\/\//i.test(src) || typeof fetch !== "function") {
+      if (!src || !/^(?:https?:\/\/|blob:)/i.test(src) || typeof fetch !== "function") {
         return Promise.resolve(null);
       }
-      return fetch(src, { credentials: "include" })
+      var isBlob = /^blob:/i.test(src);
+      var fetchPromise = isBlob ? fetch(src) : fetch(src, { credentials: "include" });
+      return fetchPromise
         .then(function(resp) {
           if (!resp || !resp.ok) return null;
           return resp.blob();
         })
         .then(function(blob) {
-          if (!blob || !blob.type || blob.type.indexOf("image/") !== 0 || blob.type.indexOf("svg") !== -1) {
+          if (!blob || !blob.size) return null;
+          if (blob.type && (blob.type.indexOf("svg") !== -1 || (blob.type.indexOf("image/") !== 0 && blob.type !== "application/octet-stream"))) {
             return null;
           }
-          if (blob.size > 4 * 1024 * 1024) return null;
+          if (blob.size > 16 * 1024 * 1024) return null;
           return new Promise(function(resolve) {
             var reader = new FileReader();
             reader.onloadend = function() {
@@ -1394,13 +1399,27 @@ object ShareLinkExtractor {
         .catch(function() { return null; });
     }
 
-    function prepareImagesInDom() {
-      var imgs = queryAllDeep(
-        document,
-        "share-turn-viewer img, user-query img, user-query-file-preview img, [class*='file-preview'] img, [class*='query-attachment'] img, [class*='uploaded-image'] img, [data-test-id*='uploaded'] img, model-response img, message-content img, .markdown img, response-container img, generated-image img, single-image img"
-      );
-      if (!imgs.length) return Promise.resolve();
+    function extractCssBackgroundUrl(el) {
+      if (!el || el.nodeType !== 1) return "";
+      try {
+        var cs = window.getComputedStyle(el);
+        if (!cs || cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return "";
+        var bg = cs.backgroundImage || "";
+        if (!bg || bg === "none" || bg.indexOf("url(") === -1) return "";
+        var m = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+        if (!m || !m[1]) return "";
+        var url = m[1].trim();
+        if (!url || /^data:image\/svg\+xml/i.test(url) || /\.svg(?:\?|$)/i.test(url)) return "";
+        if (/(?:gstatic\.com\/lamda\/images\/sparkle|googleusercontent\.com\/a\/|favicon|googlelogo)/i.test(url)) return "";
+        return url;
+      } catch (e) {
+        return "";
+      }
+    }
 
+    function prepareImagesInDom() {
+      // Scan ALL <img> across document and every open shadowRoot so pure-image share viewers are never missed
+      var imgs = queryAllDeep(document, "img");
       var seen = new Set();
       var uniqueImgs = [];
       imgs.forEach(function(img) {
@@ -1411,21 +1430,44 @@ object ShareLinkExtractor {
       });
 
       var tasks = uniqueImgs.map(function(img) {
-        if (!img || isExcludedChromeElement(img)) return Promise.resolve();
-        var rawSrc = resolveRawImgSrc(img);
-        if (!rawSrc || isAvatarOrUiIcon(img, rawSrc)) {
+        if (!img) return Promise.resolve();
+        img.removeAttribute("data-gc-skip-img");
+        if (isInsideTopBarOrFooterChrome(img)) {
           img.setAttribute("data-gc-skip-img", "1");
           return Promise.resolve();
         }
-        return waitForImageReady(img, 2500).then(function() {
+        var rawSrc = resolveRawImgSrc(img);
+        var initiallyLarge = isLargeRenderedImage(img);
+        if (!rawSrc || isAvatarOrUiIcon(img, rawSrc, initiallyLarge)) {
+          img.setAttribute("data-gc-skip-img", "1");
+          return Promise.resolve();
+        }
+        return waitForImageReady(img, 3000).then(function() {
           var liveSrc = resolveRawImgSrc(img) || rawSrc;
-          if (!liveSrc || isAvatarOrUiIcon(img, liveSrc) || isSmallOrBrokenImage(img)) {
+          var largeNow = isLargeRenderedImage(img);
+          if (!liveSrc || isAvatarOrUiIcon(img, liveSrc, largeNow) || (!largeNow && isSmallOrBrokenImage(img))) {
             img.setAttribute("data-gc-skip-img", "1");
             return;
           }
           if (liveSrc.indexOf("data:image/") === 0) {
             img.setAttribute("data-gc-resolved-src", liveSrc);
             return;
+          }
+          // blob: URLs live inside WebView memory and cannot be downloaded natively by Kotlin;
+          // convert asynchronously via fetch(src).then(r => r.blob()) + FileReader.readAsDataURL first.
+          if (/^blob:/i.test(liveSrc)) {
+            return tryFetchToDataUrl(liveSrc).then(function(fromBlobFetch) {
+              if (fromBlobFetch) {
+                img.setAttribute("data-gc-resolved-src", fromBlobFetch);
+                return;
+              }
+              var fromBlobCanvas = tryCanvasToDataUrl(img);
+              if (fromBlobCanvas) {
+                img.setAttribute("data-gc-resolved-src", fromBlobCanvas);
+              } else {
+                img.setAttribute("data-gc-skip-img", "1");
+              }
+            });
           }
           var fromCanvas = tryCanvasToDataUrl(img);
           if (fromCanvas) {
@@ -1444,22 +1486,153 @@ object ShareLinkExtractor {
         });
       });
 
+      // Also convert any large >= 150x150 blob: background-image containers asynchronously
+      var bgNodes = queryAllDeep(document, "div, figure, section, article, span, a, main");
+      bgNodes.forEach(function(el) {
+        if (!el || isInsideTopBarOrFooterChrome(el)) return;
+        var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+        if (rect.width < 150 || rect.height < 150) return;
+        var bgUrl = extractCssBackgroundUrl(el);
+        if (bgUrl && /^blob:/i.test(bgUrl)) {
+          tasks.push(
+            tryFetchToDataUrl(bgUrl).then(function(dataUrl) {
+              if (dataUrl) {
+                el.setAttribute("data-gc-bg-resolved", dataUrl);
+              }
+            })
+          );
+        }
+      });
+
+      if (!tasks.length) return Promise.resolve();
       return Promise.race([
         Promise.all(tasks),
-        new Promise(function(resolve) { setTimeout(resolve, 4500); })
+        new Promise(function(resolve) { setTimeout(resolve, 6500); })
       ]);
     }
 
-    function getImgMarkdown(img) {
+    function hasLargePageImage() {
+      // 1. Any loaded >= 150x150 non-logo/non-avatar <img> across document + open shadowRoots
+      var imgs = queryAllDeep(document, "img");
+      for (var i = 0; i < imgs.length; i++) {
+        var img = imgs[i];
+        if (!img || img.getAttribute("data-gc-skip-img") === "1") continue;
+        var raw = resolveRawImgSrc(img);
+        if (!raw) continue;
+        if (!isLargeRenderedImage(img)) continue;
+        if (isAvatarOrUiIcon(img, raw, true)) continue;
+        if (/^(?:data:image\/|https?:\/\/|blob:)/i.test(raw)) {
+          return true;
+        }
+      }
+
+      // 2. Any visible >= 150x150 <canvas>
+      var canvases = queryAllDeep(document, "canvas");
+      for (var c = 0; c < canvases.length; c++) {
+        var cv = canvases[c];
+        if (!cv || isInsideTopBarOrFooterChrome(cv)) continue;
+        var cr = cv.getBoundingClientRect ? cv.getBoundingClientRect() : { width: 0, height: 0 };
+        if ((cv.width >= 150 && cv.height >= 150) || (cr.width >= 150 && cr.height >= 150)) {
+          return true;
+        }
+      }
+
+      // 3. Any >= 150x150 container with CSS background-image: url(...)
+      var bgCandidates = queryAllDeep(document, "div, figure, section, article, span, a, main");
+      for (var b = 0; b < bgCandidates.length; b++) {
+        var el = bgCandidates[b];
+        if (!el || isInsideTopBarOrFooterChrome(el)) continue;
+        var br = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+        if (br.width < 150 || br.height < 150) continue;
+        var bgUrl = extractCssBackgroundUrl(el);
+        if (bgUrl && /^(?:data:image\/|https?:\/\/|blob:)/i.test(bgUrl)) {
+          return true;
+        }
+      }
+
+      return false;
+    }
+
+    function getImgMarkdown(img, allowLargeOverride) {
       if (!img || img.getAttribute("data-gc-skip-img") === "1") return "";
       var resolved = img.getAttribute("data-gc-resolved-src") || "";
       if (!resolved) {
         var raw = resolveRawImgSrc(img);
-        if (!raw || isAvatarOrUiIcon(img, raw) || isSmallOrBrokenImage(img)) return "";
+        var large = allowLargeOverride || isLargeRenderedImage(img);
+        if (!raw || isAvatarOrUiIcon(img, raw, large) || (!large && isSmallOrBrokenImage(img))) return "";
         resolved = raw;
       }
       if (!/^(?:data:image\/|https?:\/\/)/i.test(resolved)) return "";
       return "\n\n![](" + resolved + ")\n\n";
+    }
+
+    function scanFullPageFallbackImages() {
+      var found = [];
+      var seen = new Set();
+      function pushUrl(url) {
+        if (!url || !/^(?:data:image\/|https?:\/\/)/i.test(url)) return;
+        if (/^data:image\/svg\+xml/i.test(url) || /\.svg(?:\?|$)/i.test(url)) return;
+        var md = "![](" + url + ")";
+        if (!seen.has(md)) {
+          seen.add(md);
+          found.push(md);
+        }
+      }
+
+      // Fallback 1: Full-page scan of ALL <img> (piercing open shadowRoots) with >= 150x150 natural or rendered size
+      var allImgs = queryAllDeep(document, "img");
+      allImgs.forEach(function(img) {
+        if (!img || img.getAttribute("data-gc-skip-img") === "1") return;
+        if (!isLargeRenderedImage(img)) return;
+        var raw = resolveRawImgSrc(img);
+        if (!raw || isAvatarOrUiIcon(img, raw, true)) return;
+        var resolved = img.getAttribute("data-gc-resolved-src") || raw;
+        pushUrl(resolved);
+      });
+      if (found.length > 0) return found;
+
+      // Fallback 2: Large <canvas> (>= 150x150) via toDataURL('image/png')
+      var canvases = queryAllDeep(document, "canvas");
+      canvases.forEach(function(cv) {
+        if (!cv || isInsideTopBarOrFooterChrome(cv)) return;
+        var rect = cv.getBoundingClientRect ? cv.getBoundingClientRect() : { width: 0, height: 0 };
+        if ((cv.width >= 150 && cv.height >= 150) || (rect.width >= 150 && rect.height >= 150)) {
+          try {
+            var pngUrl = cv.toDataURL("image/png");
+            if (pngUrl && pngUrl.indexOf("data:image/png") === 0 && pngUrl.length > 200) {
+              pushUrl(pngUrl);
+            }
+          } catch (e) {}
+        }
+      });
+      if (found.length > 0) return found;
+
+      // Fallback 3: Large containers (>= 150x150) with CSS background-image: url(...)
+      var bgEls = queryAllDeep(document, "div, figure, section, article, span, a, main");
+      bgEls.forEach(function(el) {
+        if (!el || isInsideTopBarOrFooterChrome(el)) return;
+        var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+        if (rect.width < 150 || rect.height < 150) return;
+        var resolvedBg = el.getAttribute("data-gc-bg-resolved") || extractCssBackgroundUrl(el);
+        if (resolvedBg) {
+          pushUrl(resolvedBg);
+        }
+      });
+      if (found.length > 0) return found;
+
+      // Fallback 4: meta[property="og:image"] / twitter:image
+      var metaImg = document.querySelector('meta[property="og:image"], meta[name="og:image"], meta[name="twitter:image"]');
+      if (metaImg) {
+        var ogUrl = (metaImg.getAttribute("content") || "").trim();
+        if (
+          ogUrl &&
+          /^https?:\/\//i.test(ogUrl) &&
+          !/(?:gstatic\.com\/lamda\/images|favicon|googlelogo|brand[-_]?logo)/i.test(ogUrl)
+        ) {
+          pushUrl(ogUrl);
+        }
+      }
+      return found;
     }
 
     function extractUserTurnMarkdown(userEl, extraImageScope) {
@@ -1523,25 +1696,80 @@ object ShareLinkExtractor {
       text = cleanUserPromptString(text, !fromQueryContainer);
 
       // Collect any valid user-uploaded images inside <user-query> or sibling file-preview containers
+      // (strictly excluding model-response containers, avatars, and < 64x64 UI icons), preserving DOM order.
       var imgMdList = [];
+      var firstImgNode = null;
+      var textAnchorNode = (userEl.matches && userEl.matches(".query-text, .query-text-line"))
+        ? userEl
+        : (queryAllDeep(userEl, ".query-text, .query-text-line")[0] || null);
+
+      var isInsideModelResponse = function(node) {
+        var cur = node;
+        var depth = 0;
+        while (cur && depth < 10 && cur !== document.body) {
+          if (cur.nodeType === 1) {
+            var t = (cur.tagName || "").toLowerCase();
+            if (t === "model-response" || t === "response-container" || t === "response-container-content" || t === "generated-image" || t === "single-image") {
+              return true;
+            }
+          }
+          cur = cur.parentNode || cur.host || null;
+          depth++;
+        }
+        return false;
+      };
+
+      var pushUserImg = function(mdImg, domNode) {
+        if (!mdImg) return;
+        if (imgMdList.indexOf(mdImg) === -1) {
+          imgMdList.push(mdImg);
+          if (!firstImgNode) firstImgNode = domNode;
+        }
+      };
+
       var collectImgsFrom = function(scope) {
-        if (!scope) return;
+        if (!scope || isInsideModelResponse(scope)) return;
         queryAllDeep(scope, "img").forEach(function(img) {
+          if (!img || isInsideModelResponse(img)) return;
           var mdImg = getImgMarkdown(img).trim();
-          if (mdImg && imgMdList.indexOf(mdImg) === -1) {
-            imgMdList.push(mdImg);
+          pushUserImg(mdImg, img);
+        });
+        // Also support CSS background-image preview chips (>= 64x64) inside user attachment containers
+        queryAllDeep(scope, "[class*='preview'], [class*='thumbnail'], [class*='attachment'], [class*='uploaded']").forEach(function(el) {
+          if (!el || isInsideModelResponse(el) || isInsideTopBarOrFooterChrome(el)) return;
+          var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+          if (rect.width < 64 || rect.height < 64) return;
+          var resolvedBg = el.getAttribute("data-gc-bg-resolved") || extractCssBackgroundUrl(el);
+          if (resolvedBg && /^(?:data:image\/|https?:\/\/)/i.test(resolvedBg)) {
+            pushUserImg("![](" + resolvedBg + ")", el);
           }
         });
       };
+
       collectImgsFrom(userEl);
       var imgScope = extraImageScope || (userEl.closest ? userEl.closest("share-turn-viewer, user-query") : null);
       if (imgScope) {
-        queryAllDeep(imgScope, "user-query-file-preview, [class*='file-preview'], [class*='query-attachment'], [class*='uploaded-image'], [data-test-id*='uploaded']").forEach(collectImgsFrom);
+        queryAllDeep(
+          imgScope,
+          "user-query-file-preview, user-query-content, [class*='file-preview'], [class*='query-attachment'], [class*='uploaded-image'], [class*='image-preview'], [data-test-id*='uploaded'], [data-test-id*='file-preview'], [data-test-id*='image-preview']"
+        ).forEach(collectImgsFrom);
+      }
+
+      var imagesBeforeText = true;
+      if (firstImgNode && textAnchorNode && firstImgNode !== textAnchorNode && textAnchorNode.compareDocumentPosition) {
+        try {
+          var pos = textAnchorNode.compareDocumentPosition(firstImgNode);
+          if (pos & Node.DOCUMENT_POSITION_FOLLOWING) {
+            imagesBeforeText = false;
+          }
+        } catch (e) {}
       }
 
       var finalMd = "";
       if (text && imgMdList.length) {
-        finalMd = text + "\n\n" + imgMdList.join("\n\n");
+        finalMd = imagesBeforeText
+          ? (imgMdList.join("\n\n") + "\n\n" + text)
+          : (text + "\n\n" + imgMdList.join("\n\n"));
       } else if (text) {
         finalMd = text;
       } else if (imgMdList.length) {
@@ -1809,6 +2037,25 @@ object ShareLinkExtractor {
       return cleanedLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
     }
 
+    function collectGeneratedImgsOutside(scope, alreadyMd) {
+      if (!scope) return [];
+      var extra = [];
+      var seen = new Set();
+      var imgNodes = queryAllDeep(
+        scope,
+        "generated-image img, single-image img, response-container-content img, response-container img"
+      );
+      imgNodes.forEach(function(img) {
+        if (img.closest && img.closest("user-query, user-query-file-preview")) return;
+        var md = getImgMarkdown(img).trim();
+        if (!md || seen.has(md)) return;
+        if (alreadyMd && alreadyMd.indexOf(md) !== -1) return;
+        seen.add(md);
+        extra.push(md);
+      });
+      return extra;
+    }
+
     function collectConversationTurns() {
       var turns = [];
 
@@ -1818,22 +2065,37 @@ object ShareLinkExtractor {
         viewers.forEach(function(viewer) {
           var qNodes = filterTopLevelNodes(queryAllDeep(viewer, "user-query"));
           if (qNodes.length === 0) {
-            qNodes = filterTopLevelNodes(queryAllDeep(viewer, ".query-text, [data-test-id='user-query'], [data-message-author-role='user']"));
+            qNodes = filterTopLevelNodes(queryAllDeep(viewer, ".query-text, user-query-file-preview, [data-test-id='user-query'], [data-message-author-role='user']"));
           }
           var rNodes = filterTopLevelNodes(queryAllDeep(viewer, "model-response"));
           if (rNodes.length === 0) {
-            rNodes = filterTopLevelNodes(queryAllDeep(viewer, "message-content, .model-response-text, .markdown, [data-test-id='model-response'], [data-message-author-role='model']"));
+            rNodes = filterTopLevelNodes(queryAllDeep(viewer, "response-container-content, message-content, .model-response-text, .markdown, generated-image, single-image, [data-test-id='model-response'], [data-message-author-role='model']"));
           }
+          var userMdCombined = "";
           qNodes.forEach(function(q, idx) {
             var resQ = extractUserTurnMarkdown(q, idx === 0 ? viewer : null);
             if (resQ.markdown && !isBoilerplateText(resQ.markdown)) {
+              userMdCombined += "\n" + resQ.markdown;
               turns.push({ role: "USER", markdown: resQ.markdown, fromQueryContainer: !!resQ.fromQueryContainer });
             }
           });
+          var modelParts = [];
           rNodes.forEach(function(r) {
             var md = nodeToMarkdown(r);
-            if (md && !isBoilerplateText(md)) turns.push({ role: "MODEL", markdown: md });
+            if (md && !isBoilerplateText(md)) {
+              modelParts.push(md);
+            }
           });
+          var combinedModelMd = modelParts.join("\n\n").trim();
+          var extraModelImgs = collectGeneratedImgsOutside(viewer, userMdCombined + "\n" + combinedModelMd);
+          if (extraModelImgs.length > 0) {
+            combinedModelMd = combinedModelMd
+              ? (combinedModelMd + "\n\n" + extraModelImgs.join("\n\n"))
+              : extraModelImgs.join("\n\n");
+          }
+          if (combinedModelMd && !isBoilerplateText(combinedModelMd)) {
+            turns.push({ role: "MODEL", markdown: combinedModelMd });
+          }
         });
       }
 
@@ -1841,9 +2103,13 @@ object ShareLinkExtractor {
       if (turns.length === 0) {
         var selector = [
           "user-query",
+          "user-query-file-preview",
           "model-response",
           "response-container",
+          "response-container-content",
           "message-content",
+          "generated-image",
+          "single-image",
           ".query-text",
           ".model-response-text",
           ".markdown",
@@ -1860,6 +2126,7 @@ object ShareLinkExtractor {
           var testId = (el.getAttribute("data-test-id") || "").toLowerCase();
 
           var isUser = tag === "user-query" ||
+            tag === "user-query-file-preview" ||
             roleAttr === "user" ||
             testId === "user-query" ||
             cls.indexOf("query-text") !== -1;
@@ -1876,6 +2143,14 @@ object ShareLinkExtractor {
             }
           }
         });
+      }
+
+      // Strategy C: Full-page large-image fallback (pure-image Gemini share pages without conversation containers)
+      if (turns.length === 0) {
+        var fallbackImgs = scanFullPageFallbackImages();
+        if (fallbackImgs.length > 0) {
+          turns.push({ role: "MODEL", markdown: fallbackImgs.join("\n\n") });
+        }
       }
 
       // Deduplicate accidental adjacent identical turns
@@ -2008,8 +2283,9 @@ object ShareLinkExtractor {
         var elapsed = now - startedAt;
         var turns = collectConversationTurns();
         var totalLen = totalTurnChars(turns);
+        var hasImages = hasAnyTurnImage(turns) || hasLargePageImage();
 
-        if (turns.length > 0 && (totalLen > 20 || hasAnyTurnImage(turns))) {
+        if ((turns.length > 0 && (totalLen > 20 || hasImages)) || hasImages) {
           if (!foundFirstContent) {
             foundFirstContent = true;
             lastTotalLen = totalLen;
@@ -2032,7 +2308,7 @@ object ShareLinkExtractor {
         }
 
         if (elapsed >= MAX_WAIT_MS) {
-          if (turns.length > 0 && (totalLen > 20 || hasAnyTurnImage(turns))) {
+          if ((turns.length > 0 && (totalLen > 20 || hasImages)) || hasImages) {
             complete();
           } else {
             fail("Timed out waiting for conversation body");

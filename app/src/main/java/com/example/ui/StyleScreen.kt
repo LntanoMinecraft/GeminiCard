@@ -10,6 +10,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,16 +33,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,8 +68,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.AppLanguage
 import com.example.model.CardLayout
+import com.example.model.ExportConfig
 import com.example.model.ThemeMode
 import com.example.model.ThemePreset
+import com.example.renderer.ThemeTokenMapper
 import com.example.ui.theme.ExpressivePalettes
 import com.example.viewmodel.WorkbenchViewModel
 
@@ -74,6 +84,20 @@ fun StyleScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val config = uiState.config
   val context = LocalContext.current
+  val systemDark = isSystemInDarkTheme()
+  val appIsDark = when (config.themeMode) {
+    ThemeMode.DARK -> true
+    ThemeMode.LIGHT -> false
+    ThemeMode.SYSTEM -> systemDark
+  }
+  val dynamicPreviewScheme = remember(context, config.useDynamicColor, config.customSeedHex, appIsDark) {
+    ThemeTokenMapper.resolveM3ColorScheme(
+      context = context,
+      useDynamicColor = config.useDynamicColor,
+      customSeedHex = config.customSeedHex,
+      isDark = appIsDark,
+    )
+  }
 
   val bottomPadding = if (hasBottomPillBar) 124.dp else 28.dp
 
@@ -126,13 +150,27 @@ fun StyleScreen(
               contentPadding = PaddingValues(horizontal = 18.dp),
               horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              items(ThemePreset.entries) { preset ->
+              items(ThemePreset.entries, key = { it.name }) { preset ->
                 ThemePresetSwatchCard(
                   preset = preset,
+                  config = config,
+                  dynamicPreviewScheme = dynamicPreviewScheme,
                   selected = config.theme == preset,
                   onClick = { viewModel.setThemePreset(preset) },
                 )
               }
+            }
+
+            AnimatedVisibility(visible = config.theme == ThemePreset.CUSTOM) {
+              CustomCanvasColorEditor(
+                canvasHex = config.customCanvasHex,
+                cardHex = config.customCardHex,
+                accentHex = config.customAccentHex,
+                onCanvasHexChange = viewModel::setCustomCanvasHex,
+                onCardHexChange = viewModel::setCustomCardHex,
+                onAccentHexChange = viewModel::setCustomAccentHex,
+                onResetDefaults = viewModel::resetCustomThemeColors,
+              )
             }
 
             Spacer(modifier = Modifier.height(18.dp))
@@ -610,14 +648,32 @@ private fun SettingsToggleRow(
 @Composable
 private fun ThemePresetSwatchCard(
   preset: ThemePreset,
+  config: ExportConfig,
+  dynamicPreviewScheme: ColorScheme,
   selected: Boolean,
   onClick: () -> Unit,
 ) {
   val (labelRes, canvasBg, sheetBg, accentColor) = when (preset) {
+    ThemePreset.DYNAMIC_AUTO -> Quad(
+      R.string.theme_dynamic_auto,
+      dynamicPreviewScheme.surfaceContainer,
+      dynamicPreviewScheme.surfaceContainerLowest,
+      dynamicPreviewScheme.primary,
+    )
     ThemePreset.M3_LIGHT -> Quad(R.string.theme_m3_light, Color(0xFFF3F5F8), Color(0xFFFFFFFF), Color(0xFF3A67C2))
     ThemePreset.M3_DARK -> Quad(R.string.theme_m3_dark, Color(0xFF131518), Color(0xFF1B1E23), Color(0xFF8AB4F8))
     ThemePreset.PAPER -> Quad(R.string.theme_paper, Color(0xFFF3F2EE), Color(0xFFFFFFFF), Color(0xFF2C2C2A))
     ThemePreset.MONO_DARK -> Quad(R.string.theme_mono_dark, Color(0xFF0F1012), Color(0xFF17181B), Color(0xFFC7CDD6))
+    ThemePreset.MIST_EDITORIAL -> Quad(R.string.theme_mist_editorial, Color(0xFFE9EEF2), Color(0xFFF9FBFD), Color(0xFF335C67))
+    ThemePreset.WARM_PARCHMENT -> Quad(R.string.theme_warm_parchment, Color(0xFFEFE9DF), Color(0xFFFBF8F3), Color(0xFF8C5A3C))
+    ThemePreset.FOREST_INK -> Quad(R.string.theme_forest_ink, Color(0xFF101714), Color(0xFF16201C), Color(0xFF7FC8A9))
+    ThemePreset.MIDNIGHT_SLATE -> Quad(R.string.theme_midnight_slate, Color(0xFF0F1420), Color(0xFF161D2C), Color(0xFF8AB4F8))
+    ThemePreset.CUSTOM -> Quad(
+      R.string.theme_custom,
+      ThemeTokenMapper.parseColorOrDefault(config.customCanvasHex, 0xFFEEF1F6.toInt()),
+      ThemeTokenMapper.parseColorOrDefault(config.customCardHex, 0xFFFFFFFF.toInt()),
+      ThemeTokenMapper.parseColorOrDefault(config.customAccentHex, 0xFF1A73E8.toInt()),
+    )
   }
 
   val cardBg by animateColorAsState(
@@ -775,6 +831,255 @@ private fun PaletteCircleSwatch(
           tint = Color.White,
           modifier = Modifier
             .size(18.dp)
+            .scale(checkScale),
+        )
+      }
+    }
+  }
+}
+
+private val CURATED_CANVAS_HEXES = listOf(
+  "#EEF1F6", "#F3F2EE", "#E9EEF2", "#EFE9DF",
+  "#ECF1EC", "#F2ECEF", "#131518", "#0F1420",
+)
+
+private val CURATED_CARD_HEXES = listOf(
+  "#FFFFFF", "#F9FBFD", "#FBF8F3", "#F6F8F5",
+  "#F8F6FA", "#1B1E23", "#16201C", "#161D2C",
+)
+
+private val CURATED_ACCENT_HEXES = listOf(
+  "#1A73E8", "#335C67", "#8C5A3C", "#4E6E58",
+  "#6B5B95", "#B5654D", "#7FC8A9", "#8AB4F8",
+)
+
+@Composable
+private fun CustomCanvasColorEditor(
+  canvasHex: String,
+  cardHex: String,
+  accentHex: String,
+  onCanvasHexChange: (String) -> Unit,
+  onCardHexChange: (String) -> Unit,
+  onAccentHexChange: (String) -> Unit,
+  onResetDefaults: () -> Unit,
+) {
+  val haptics = LocalAppHaptics.current
+  Surface(
+    shape = RoundedCornerShape(20.dp),
+    color = MaterialTheme.colorScheme.surfaceContainer,
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(start = 18.dp, end = 18.dp, top = 14.dp)
+      .testTag("custom_theme_editor"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(vertical = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = stringResource(R.string.custom_theme_title),
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        TextButton(
+          onClick = {
+            haptics.tick()
+            onResetDefaults()
+          },
+          modifier = Modifier.testTag("custom_theme_reset_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Restore,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(stringResource(R.string.custom_theme_reset))
+        }
+      }
+
+      CustomColorPickerSection(
+        label = stringResource(R.string.custom_theme_canvas),
+        currentHex = canvasHex,
+        presets = CURATED_CANVAS_HEXES,
+        testTagPrefix = "custom_canvas",
+        onHexSelected = onCanvasHexChange,
+      )
+
+      CustomColorPickerSection(
+        label = stringResource(R.string.custom_theme_card),
+        currentHex = cardHex,
+        presets = CURATED_CARD_HEXES,
+        testTagPrefix = "custom_card",
+        onHexSelected = onCardHexChange,
+      )
+
+      CustomColorPickerSection(
+        label = stringResource(R.string.custom_theme_accent),
+        currentHex = accentHex,
+        presets = CURATED_ACCENT_HEXES,
+        testTagPrefix = "custom_accent",
+        onHexSelected = onAccentHexChange,
+      )
+    }
+  }
+}
+
+@Composable
+private fun CustomColorPickerSection(
+  label: String,
+  currentHex: String,
+  presets: List<String>,
+  testTagPrefix: String,
+  onHexSelected: (String) -> Unit,
+) {
+  val haptics = LocalAppHaptics.current
+  var hexInput by remember { mutableStateOf(currentHex) }
+
+  LaunchedEffect(currentHex) {
+    if (!hexInput.equals(currentHex, ignoreCase = true)) {
+      hexInput = currentHex
+    }
+  }
+
+  val previewColor = ThemeTokenMapper.parseColorOrDefault(currentHex, 0xFFEEF1F6.toInt())
+
+  Column(
+    modifier = Modifier.fillMaxWidth(),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(previewColor),
+        )
+        Text(
+          text = label,
+          style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+
+      TextField(
+        value = hexInput,
+        onValueChange = { raw ->
+          val sanitized = raw.uppercase().filter { it == '#' || it in '0'..'9' || it in 'A'..'F' }.take(7)
+          hexInput = sanitized
+          val valid = ThemeTokenMapper.normalizeHexOrNull(sanitized)
+          if (valid != null && !valid.equals(currentHex, ignoreCase = true)) {
+            haptics.tick()
+            onHexSelected(valid)
+          }
+        },
+        placeholder = { Text(stringResource(R.string.custom_theme_hex_hint)) },
+        singleLine = true,
+        textStyle = MaterialTheme.typography.labelLarge,
+        shape = RoundedCornerShape(12.dp),
+        colors = TextFieldDefaults.colors(
+          focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+          unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+          focusedIndicatorColor = Color.Transparent,
+          unfocusedIndicatorColor = Color.Transparent,
+        ),
+        modifier = Modifier
+          .width(124.dp)
+          .testTag("${testTagPrefix}_hex_input"),
+      )
+    }
+
+    LazyRow(
+      contentPadding = PaddingValues(horizontal = 16.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      items(presets, key = { it }) { hex ->
+        val isSelected = currentHex.equals(hex, ignoreCase = true)
+        val rgb = ThemeTokenMapper.parseHexRgb(hex, 0xFFFFFF)
+        val checkTint = if (ThemeTokenMapper.relativeLuminance(rgb) < 0.45) Color.White else Color(0xFF1A1C20)
+        CustomColorCircleSwatch(
+          color = Color((0xFF shl 24) or rgb),
+          checkTint = checkTint,
+          label = "$label $hex",
+          selected = isSelected,
+          testTag = "${testTagPrefix}_swatch_${hex.removePrefix("#")}",
+          onClick = {
+            if (!isSelected) haptics.tick()
+            onHexSelected(hex)
+          },
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun CustomColorCircleSwatch(
+  color: Color,
+  checkTint: Color,
+  label: String,
+  selected: Boolean,
+  testTag: String,
+  onClick: () -> Unit,
+) {
+  val checkScale by animateFloatAsState(
+    targetValue = if (selected) 1f else 0f,
+    animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
+    label = "customSwatchCheckScale",
+  )
+  val haloColor by animateColorAsState(
+    targetValue = if (selected) {
+      MaterialTheme.colorScheme.primaryContainer
+    } else {
+      Color.Transparent
+    },
+    label = "customSwatchHalo",
+  )
+
+  Box(
+    modifier = Modifier
+      .size(44.dp)
+      .semantics { contentDescription = label }
+      .clip(CircleShape)
+      .background(haloColor)
+      .clickable(role = Role.RadioButton, onClick = onClick)
+      .padding(4.dp)
+      .testTag(testTag),
+    contentAlignment = Alignment.Center,
+  ) {
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .clip(CircleShape)
+        .background(color),
+      contentAlignment = Alignment.Center,
+    ) {
+      if (checkScale > 0.05f) {
+        Icon(
+          imageVector = Icons.Filled.Check,
+          contentDescription = null,
+          tint = checkTint,
+          modifier = Modifier
+            .size(16.dp)
             .scale(checkScale),
         )
       }

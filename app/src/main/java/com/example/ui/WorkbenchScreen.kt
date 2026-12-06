@@ -18,6 +18,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCut
@@ -89,6 +91,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.CardLayout
 import com.example.model.ChatDocument
+import com.example.model.ThemeMode
+import com.example.model.isPureImageDocument
 import com.example.model.isShortQuoteCandidate
 import com.example.model.visibleBlockStats
 import com.example.parser.ShareLinkExtractor
@@ -107,15 +111,29 @@ fun WorkbenchScreen(
   val context = LocalContext.current
   val haptics = LocalAppHaptics.current
   val latestHaptics by rememberUpdatedState(haptics)
-  val colorScheme = MaterialTheme.colorScheme
+  val systemDark = isSystemInDarkTheme()
+  val appIsDark = when (uiState.config.themeMode) {
+    ThemeMode.DARK -> true
+    ThemeMode.LIGHT -> false
+    ThemeMode.SYSTEM -> systemDark
+  }
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
   var showImportDialog by remember { mutableStateOf(false) }
+  var showQuickPromptDialog by remember { mutableStateOf(false) }
+  var showQuickReplyDialog by remember { mutableStateOf(false) }
+  var dismissedPureImageDocId by remember { mutableStateOf<String?>(null) }
   var showClipSheet by remember { mutableStateOf(false) }
   var templateReady by remember { mutableStateOf(false) }
   var previewWebView by remember { mutableStateOf<WebView?>(null) }
 
-  val tokensJson = remember(colorScheme) { ThemeTokenMapper.toCssVariablesJson(colorScheme) }
+  val resolvedTheme = remember(context, uiState.config, appIsDark) {
+    ThemeTokenMapper.resolveCardTheme(
+      context = context,
+      config = uiState.config,
+      appIsDark = appIsDark,
+    )
+  }
   val userRoleLabel = stringResource(R.string.clip_turn_user)
   val modelRoleLabel = stringResource(R.string.clip_turn_model)
   val emptyCardText = stringResource(R.string.empty_title)
@@ -142,10 +160,14 @@ fun WorkbenchScreen(
     uiState.config.layout != CardLayout.QUOTE &&
       uiState.document.isShortQuoteCandidate(uiState.config.hideUserTurns)
   }
+  val showPureImageGuide = remember(uiState.document, dismissedPureImageDocId) {
+    uiState.document.isPureImageDocument() && dismissedPureImageDocId != uiState.document.id
+  }
 
   val savedSingleMsg = stringResource(R.string.export_saved_single)
   val shareChooserTitle = stringResource(R.string.share_chooser_title)
   val clipboardEmptyMsg = stringResource(R.string.clipboard_empty)
+  val imageImportFailedMsg = stringResource(R.string.clip_image_failed)
   val defaultDocTitle = stringResource(R.string.default_doc_title)
 
   LaunchedEffect(
@@ -153,16 +175,19 @@ fun WorkbenchScreen(
     uiState.document,
     uiState.config,
     uiState.tapClipMode,
-    tokensJson,
+    resolvedTheme,
     renderLabels,
   ) {
     val wv = previewWebView ?: return@LaunchedEffect
     if (!templateReady) return@LaunchedEffect
+    wv.setBackgroundColor(resolvedTheme.canvasBgArgb)
     CardHtmlBridge.evaluateEnableSystemFont(wv)
-    CardHtmlBridge.evaluateApplyTokens(wv, tokensJson)
+    CardHtmlBridge.evaluateApplyTokens(wv, resolvedTheme.cssVariablesJson)
     val payload = CardHtmlBridge.buildRenderPayloadJson(
+      context = context,
       document = uiState.document,
       config = uiState.config,
+      isDarkCanvas = resolvedTheme.isDarkCanvas,
       tapClipMode = uiState.tapClipMode,
       labels = renderLabels,
       requestId = System.currentTimeMillis(),
@@ -257,7 +282,7 @@ fun WorkbenchScreen(
             haptics.click()
             viewModel.exportAndSave(
               context = context,
-              tokensJson = tokensJson,
+              resolvedTheme = resolvedTheme,
               labels = renderLabels,
               savedSingleMessage = savedSingleMsg,
               savedMultiFormatter = { count -> context.getString(R.string.export_saved_multi, count) },
@@ -285,7 +310,7 @@ fun WorkbenchScreen(
             haptics.click()
             viewModel.exportAndShare(
               context = context,
-              tokensJson = tokensJson,
+              resolvedTheme = resolvedTheme,
               labels = renderLabels,
               chooserTitle = shareChooserTitle,
               failedFormatter = { err -> context.getString(R.string.export_failed, err) },
@@ -345,6 +370,19 @@ fun WorkbenchScreen(
             onClick = {
               haptics.tick()
               showClipSheet = true
+            },
+          )
+        }
+
+        item {
+          BorderlessWorkbenchChip(
+            label = stringResource(R.string.clip_add_prompt),
+            icon = Icons.Outlined.Add,
+            selected = false,
+            testTag = "chip_add_prompt_quick",
+            onClick = {
+              haptics.tick()
+              showQuickPromptDialog = true
             },
           )
         }
@@ -552,6 +590,72 @@ fun WorkbenchScreen(
         }
       }
 
+      // Pure-Image Guidance Banner (invites adding prompt or reply caption)
+      AnimatedVisibility(visible = showPureImageGuide) {
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = MaterialTheme.colorScheme.secondaryContainer,
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 4.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = stringResource(R.string.pure_image_guide_text),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(
+                onClick = {
+                  haptics.tick()
+                  dismissedPureImageDocId = uiState.document.id
+                },
+                modifier = Modifier.testTag("pure_image_guide_dismiss"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Close,
+                  contentDescription = stringResource(R.string.action_close),
+                  tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              TextButton(
+                onClick = {
+                  haptics.tick()
+                  showQuickPromptDialog = true
+                },
+                modifier = Modifier.testTag("pure_image_add_prompt_button"),
+              ) {
+                Text(stringResource(R.string.clip_add_prompt))
+              }
+              TextButton(
+                onClick = {
+                  haptics.tick()
+                  showQuickReplyDialog = true
+                },
+                modifier = Modifier.testTag("pure_image_add_reply_button"),
+              ) {
+                Text(stringResource(R.string.clip_add_reply_text))
+              }
+            }
+          }
+        }
+      }
+
       // Borderless Live Offline WebView Preview Container
       Box(
         modifier = Modifier
@@ -559,7 +663,7 @@ fun WorkbenchScreen(
           .fillMaxWidth()
           .padding(top = 6.dp, start = 12.dp, end = 12.dp, bottom = bottomClearance)
           .clip(RoundedCornerShape(24.dp))
-          .background(MaterialTheme.colorScheme.surfaceContainerLow),
+          .background(Color(resolvedTheme.canvasBgArgb)),
       ) {
         AndroidView(
           modifier = Modifier
@@ -571,7 +675,7 @@ fun WorkbenchScreen(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
               )
-              setBackgroundColor(android.graphics.Color.TRANSPARENT)
+              setBackgroundColor(resolvedTheme.canvasBgArgb)
               isVerticalScrollBarEnabled = true
               isHorizontalScrollBarEnabled = false
               CardHtmlBridge.configureCardWebView(this)
@@ -630,6 +734,47 @@ fun WorkbenchScreen(
     )
   }
 
+  if (showQuickPromptDialog) {
+    PromptEditorDialog(
+      title = stringResource(R.string.clip_add_prompt),
+      hint = stringResource(R.string.clip_prompt_hint),
+      initialText = "",
+      initialImagePaths = emptyList(),
+      onReadClipboard = { readClipboardText(context) },
+      onEmptyClipboard = {
+        haptics.reject()
+        viewModel.showMessage(clipboardEmptyMsg)
+      },
+      onImageImportFailed = {
+        viewModel.showMessage(imageImportFailedMsg)
+      },
+      onConfirm = { text, images ->
+        viewModel.prependUserTurn(text, images)
+        showQuickPromptDialog = false
+      },
+      onDismiss = { showQuickPromptDialog = false },
+    )
+  }
+
+  if (showQuickReplyDialog) {
+    MarkdownEntryDialog(
+      title = stringResource(R.string.clip_add_reply_text),
+      hint = stringResource(R.string.clip_reply_hint),
+      initialValue = "",
+      onReadClipboard = { readClipboardText(context) },
+      onEmptyClipboard = {
+        haptics.reject()
+        viewModel.showMessage(clipboardEmptyMsg)
+      },
+      onConfirm = { text ->
+        haptics.click()
+        viewModel.appendModelText(null, text)
+        showQuickReplyDialog = false
+      },
+      onDismiss = { showQuickReplyDialog = false },
+    )
+  }
+
   if (showClipSheet) {
     ClipEditorSheet(
       document = uiState.document,
@@ -640,6 +785,22 @@ fun WorkbenchScreen(
       onTruncateBefore = viewModel::truncateBeforeBlock,
       onTruncateAfter = viewModel::truncateAfterBlock,
       onUpdateSentences = viewModel::updateSelectedSentences,
+      onPrependUserTurn = viewModel::prependUserTurn,
+      onUpdateUserTurnPrompt = viewModel::updateUserTurnPrompt,
+      onUpdateBlockMarkdown = viewModel::updateBlockMarkdown,
+      onAppendModelText = viewModel::appendModelText,
+      onInsertLocalImages = viewModel::insertLocalImages,
+      onMoveBlockUp = viewModel::moveBlockUp,
+      onMoveBlockDown = viewModel::moveBlockDown,
+      onDeleteBlock = viewModel::deleteBlock,
+      onReadClipboard = { readClipboardText(context) },
+      onEmptyClipboard = {
+        haptics.reject()
+        viewModel.showMessage(clipboardEmptyMsg)
+      },
+      onImageImportFailed = {
+        viewModel.showMessage(imageImportFailedMsg)
+      },
       onRestoreAll = viewModel::restoreAllBlocks,
       onDismiss = { showClipSheet = false },
     )
@@ -1077,7 +1238,7 @@ private fun VisualShareExtractorSheet(
                 latestHaptics.reject()
                 localHint = noContentHint
               }
-            }, 7_000L)
+            }, 10_500L)
             wv.evaluateJavascript(ShareLinkExtractor.MANUAL_EXTRACT_NOW_SCRIPT, null)
           },
           enabled = !isRunningManualExtract,

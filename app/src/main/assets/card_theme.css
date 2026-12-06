@@ -27,6 +27,8 @@
   --card-canvas-bg: var(--md-sys-color-surface-container-low);
   --card-sheet-bg: var(--md-sys-color-surface-container-lowest);
   --card-user-bg: var(--md-sys-color-surface-container);
+  --card-user-text: var(--md-sys-color-on-surface);
+  --card-user-muted: var(--md-sys-color-on-surface-variant);
   --card-text: var(--md-sys-color-on-surface);
   --card-muted: var(--md-sys-color-on-surface-variant);
   --card-accent: var(--md-sys-color-primary);
@@ -45,10 +47,27 @@
   --hljs-literal: #B54343;
 }
 
+body.theme-dynamic-auto {
+  /* Populated dynamically via ThemeTokenMapper from active M3 dynamic/palette scheme */
+  --card-canvas-bg: var(--md-sys-color-surface-container);
+  --card-sheet-bg: var(--md-sys-color-surface-container-lowest);
+  --card-user-bg: var(--md-sys-color-primary-container);
+  --card-user-text: var(--md-sys-color-on-primary-container);
+  --card-user-muted: var(--md-sys-color-on-primary-container);
+  --card-text: var(--md-sys-color-on-surface);
+  --card-muted: var(--md-sys-color-on-surface-variant);
+  --card-accent: var(--md-sys-color-primary);
+  --code-bg: var(--md-sys-color-surface-container-low);
+  --code-header-text: var(--md-sys-color-on-surface-variant);
+}
+
 body.theme-m3-light {
+  color-scheme: light;
   --card-canvas-bg: var(--md-sys-color-surface-container-low);
   --card-sheet-bg: var(--md-sys-color-surface-container-lowest);
   --card-user-bg: var(--md-sys-color-surface-container);
+  --card-user-text: var(--md-sys-color-on-surface);
+  --card-user-muted: var(--md-sys-color-on-surface-variant);
   --card-text: var(--md-sys-color-on-surface);
   --card-muted: var(--md-sys-color-on-surface-variant);
   --card-accent: var(--md-sys-color-primary);
@@ -59,9 +78,12 @@ body.theme-m3-light {
 }
 
 body.theme-m3-dark {
+  color-scheme: dark;
   --card-canvas-bg: #131518;
   --card-sheet-bg: #1B1E23;
   --card-user-bg: #232830;
+  --card-user-text: #E6E9EF;
+  --card-user-muted: #9BA3B0;
   --card-text: #E6E9EF;
   --card-muted: #9BA3B0;
   --card-accent: #8AB4F8;
@@ -81,9 +103,12 @@ body.theme-m3-dark {
 }
 
 body.theme-paper {
+  color-scheme: light;
   --card-canvas-bg: #F3F2EE;
   --card-sheet-bg: #FFFFFF;
   --card-user-bg: #F5F5F2;
+  --card-user-text: #1A1A1A;
+  --card-user-muted: #666664;
   --card-text: #1A1A1A;
   --card-muted: #666664;
   --card-accent: #2C2C2A;
@@ -103,9 +128,12 @@ body.theme-paper {
 }
 
 body.theme-mono-dark {
+  color-scheme: dark;
   --card-canvas-bg: #0F1012;
   --card-sheet-bg: #17181B;
   --card-user-bg: #202226;
+  --card-user-text: #ECEEF2;
+  --card-user-muted: #9498A1;
   --card-text: #ECEEF2;
   --card-muted: #9498A1;
   --card-accent: #C7CDD6;
@@ -122,6 +150,124 @@ body.theme-mono-dark {
   --hljs-type: #84CDD4;
   --hljs-attr: #DEC090;
   --hljs-literal: #EB9690;
+}
+
+/* 冷雾书刊 (Mist Editorial - Light) */
+body.theme-mist-editorial {
+  color-scheme: light;
+  --card-canvas-bg: #E9EEF2;
+  --card-sheet-bg: #F9FBFD;
+  --card-user-bg: #EEF3F7;
+  --card-user-text: #1B2830;
+  --card-user-muted: #53646D;
+  --card-text: #1B2830;
+  --card-muted: #53646D;
+  --card-accent: #335C67;
+  --table-row-line: rgba(51, 92, 103, 0.11);
+  --code-bg: #EEF3F7;
+  --code-header-text: #53646D;
+  --inline-code-bg: rgba(51, 92, 103, 0.10);
+
+  --hljs-keyword: #2C5E6B;
+  --hljs-string: #2D6A54;
+  --hljs-number: #9A5B25;
+  --hljs-comment: #6D7F88;
+  --hljs-title: #4D4D8C;
+  --hljs-type: #1B6878;
+  --hljs-attr: #7E5422;
+  --hljs-literal: #A63D40;
+}
+
+/* 暖杏羊皮 (Warm Parchment - Light) */
+body.theme-warm-parchment {
+  color-scheme: light;
+  --card-canvas-bg: #EFE9DF;
+  --card-sheet-bg: #FBF8F3;
+  --card-user-bg: #F3EDE2;
+  --card-user-text: #2A221B;
+  --card-user-muted: #6E5E52;
+  --card-text: #2A221B;
+  --card-muted: #6E5E52;
+  --card-accent: #8C5A3C;
+  --table-row-line: rgba(110, 94, 82, 0.12);
+  --code-bg: #F3EDE2;
+  --code-header-text: #6E5E52;
+  --inline-code-bg: rgba(140, 90, 60, 0.10);
+
+  --hljs-keyword: #7A4B2E;
+  --hljs-string: #3A6B4C;
+  --hljs-number: #A6521B;
+  --hljs-comment: #857668;
+  --hljs-title: #6D4C7D;
+  --hljs-type: #2C6770;
+  --hljs-attr: #8C5A3C;
+  --hljs-literal: #A33B3B;
+}
+
+/* 墨绿书房 (Forest Ink - Dark) */
+body.theme-forest-ink {
+  color-scheme: dark;
+  --card-canvas-bg: #101714;
+  --card-sheet-bg: #16201C;
+  --card-user-bg: #1E2B25;
+  --card-user-text: #E4EEE9;
+  --card-user-muted: #94ABA0;
+  --card-text: #E4EEE9;
+  --card-muted: #94ABA0;
+  --card-accent: #7FC8A9;
+  --table-row-line: rgba(148, 171, 160, 0.12);
+  --code-bg: #1E2B25;
+  --code-header-text: #8EA69B;
+  --inline-code-bg: rgba(127, 200, 169, 0.14);
+
+  --hljs-keyword: #7FC8A9;
+  --hljs-string: #A7DBA6;
+  --hljs-number: #E8C088;
+  --hljs-comment: #768D82;
+  --hljs-title: #B7B6F5;
+  --hljs-type: #7DD3CE;
+  --hljs-attr: #DFC28C;
+  --hljs-literal: #EB948E;
+}
+
+/* 午夜靛蓝 (Midnight Slate - Dark) */
+body.theme-midnight-slate {
+  color-scheme: dark;
+  --card-canvas-bg: #0F1420;
+  --card-sheet-bg: #161D2C;
+  --card-user-bg: #1F283B;
+  --card-user-text: #E6ECF7;
+  --card-user-muted: #93A1B8;
+  --card-text: #E6ECF7;
+  --card-muted: #93A1B8;
+  --card-accent: #8AB4F8;
+  --table-row-line: rgba(147, 161, 184, 0.12);
+  --code-bg: #1F283B;
+  --code-header-text: #8E9CB3;
+  --inline-code-bg: rgba(138, 180, 248, 0.15);
+
+  --hljs-keyword: #8AB4F8;
+  --hljs-string: #81C995;
+  --hljs-number: #F2B880;
+  --hljs-comment: #7D8BA3;
+  --hljs-title: #C5A6F9;
+  --hljs-type: #78D2DB;
+  --hljs-attr: #E8C187;
+  --hljs-literal: #F28B82;
+}
+
+/* 自定义配色 (Custom - CSS vars injected from ThemeTokenMapper with automatic luminance contrast) */
+body.theme-custom {
+  --card-canvas-bg: var(--md-sys-color-surface);
+  --card-sheet-bg: var(--md-sys-color-surface-container-lowest);
+  --card-user-bg: var(--md-sys-color-primary-container);
+  --card-user-text: var(--md-sys-color-on-primary-container);
+  --card-user-muted: var(--md-sys-color-on-primary-container);
+  --card-text: var(--md-sys-color-on-surface);
+  --card-muted: var(--md-sys-color-on-surface-variant);
+  --card-accent: var(--md-sys-color-primary);
+  --code-bg: var(--md-sys-color-surface-container-low);
+  --code-header-text: var(--md-sys-color-on-surface-variant);
 }
 
 * {
@@ -209,9 +355,15 @@ body.export-mode .card-sheet {
 
 .turn-user-card {
   background: var(--card-user-bg);
+  color: var(--card-user-text);
   border: none;
   border-radius: 16px;
   padding: 14px 16px;
+}
+
+.turn-user-card .turn-role-label {
+  color: var(--card-user-muted);
+  opacity: 0.85;
 }
 
 .turn-role-label {
@@ -330,6 +482,7 @@ body.tap-clip-mode .content-block:active {
 
 .card-img-wrap {
   display: block;
+  width: 100%;
   margin: 0.45em 0;
   border: none;
   background: transparent;
@@ -340,12 +493,77 @@ body.tap-clip-mode .content-block:active {
 .card-img,
 .content-block img {
   display: block;
-  max-width: 100%;
-  width: auto;
+  width: 100%;
   height: auto;
   border: none;
   border-radius: 14px;
   background: transparent;
+}
+
+.card-img-caption {
+  margin-top: 6px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--card-muted);
+}
+
+/* USER prompt bubble images: single full-width rounded cover or 2-column compact grid, zero border */
+.turn-user-card .turn-role-label {
+  margin-bottom: 2px;
+}
+
+.turn-user-card.turn-user-images-only {
+  gap: 8px;
+}
+
+.turn-user-card .user-single-image .card-img-wrap {
+  margin: 0;
+  border-radius: 12px;
+  border: none;
+}
+
+.turn-user-card .user-single-image .card-img {
+  width: 100%;
+  max-height: 360px;
+  object-fit: cover;
+  border-radius: 12px;
+  border: none;
+  display: block;
+}
+
+.user-image-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  width: 100%;
+}
+
+.user-image-grid .user-grid-item {
+  border-radius: 12px;
+  overflow: hidden;
+  border: none;
+}
+
+.user-image-grid .user-grid-item .card-img-wrap {
+  margin: 0;
+  border-radius: 12px;
+  border: none;
+  height: 100%;
+}
+
+.user-image-grid .user-grid-item .card-img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 220px;
+  object-fit: cover;
+  border-radius: 12px;
+  border: none;
+  display: block;
+}
+
+body.tap-clip-mode .user-image-grid .content-block {
+  padding: 0;
+  margin: 0;
 }
 
 .content-block :not(pre) > code {

@@ -35,11 +35,19 @@
         lastRequestId: 0
       };
 
+      var appliedTokenKeys = [];
+
       function themeClass(preset) {
         switch (preset) {
+          case "DYNAMIC_AUTO": return "theme-dynamic-auto";
           case "M3_DARK": return "theme-m3-dark";
           case "PAPER": return "theme-paper";
           case "MONO_DARK": return "theme-mono-dark";
+          case "MIST_EDITORIAL": return "theme-mist-editorial";
+          case "WARM_PARCHMENT": return "theme-warm-parchment";
+          case "FOREST_INK": return "theme-forest-ink";
+          case "MIDNIGHT_SLATE": return "theme-midnight-slate";
+          case "CUSTOM": return "theme-custom";
           default: return "theme-m3-light";
         }
       }
@@ -48,9 +56,14 @@
         try {
           var tokens = typeof tokensJson === "string" ? JSON.parse(tokensJson) : tokensJson;
           var root = document.documentElement;
-          Object.keys(tokens).forEach(function (key) {
+          appliedTokenKeys.forEach(function (oldKey) {
+            root.style.removeProperty(oldKey);
+          });
+          var keys = Object.keys(tokens);
+          keys.forEach(function (key) {
             root.style.setProperty(key, tokens[key]);
           });
+          appliedTokenKeys = keys;
         } catch (e) {
           // Ignore malformed token map
         }
@@ -87,10 +100,26 @@
         el.className = "content-block measure-block";
         el.setAttribute("data-block-id", block.id);
         el.setAttribute("data-block-type", block.type);
-        el.innerHTML = md.render(block.renderedMarkdown || "");
 
-        if (window.renderMathInElement) {
-          window.renderMathInElement(el);
+        if (block.type === "IMAGE" && block.imageUrl) {
+          var wrap = document.createElement("div");
+          wrap.className = "card-img-wrap";
+          var img = document.createElement("img");
+          img.className = "card-img";
+          img.setAttribute("src", block.imageUrl);
+          wrap.appendChild(img);
+          el.appendChild(wrap);
+          if (block.imageCaption) {
+            var cap = document.createElement("div");
+            cap.className = "card-img-caption";
+            cap.textContent = block.imageCaption;
+            el.appendChild(cap);
+          }
+        } else {
+          el.innerHTML = md.render(block.renderedMarkdown || "");
+          if (window.renderMathInElement) {
+            window.renderMathInElement(el);
+          }
         }
 
         el.addEventListener("click", function (ev) {
@@ -250,13 +279,33 @@
           var tag = cur.tagName ? cur.tagName.toLowerCase() : "";
           var isImageWrap = cur.classList && cur.classList.contains("card-img-wrap");
           var isBlock = cur.classList && cur.classList.contains("content-block");
+          var isUserGrid = cur.classList && cur.classList.contains("user-image-grid");
           var isEmptyText = !(cur.textContent || "").trim();
           var hasMedia = cur.querySelector && cur.querySelector("img, pre, table, .katex, hr");
+
+          if (isUserGrid) {
+            var remainingItems = cur.querySelectorAll(".content-block");
+            if (remainingItems.length === 0) {
+              if (parent) parent.removeChild(cur);
+            } else if (remainingItems.length === 1 && parent) {
+              var onlyItem = remainingItems[0];
+              onlyItem.classList.remove("user-grid-item");
+              onlyItem.classList.add("user-single-image");
+              parent.insertBefore(onlyItem, cur);
+              parent.removeChild(cur);
+            }
+            break;
+          }
 
           if ((isImageWrap || tag === "figure" || tag === "p" || isBlock) && isEmptyText && !hasMedia) {
             if (parent) parent.removeChild(cur);
             cur = parent;
-            if (isBlock) break;
+            if (isBlock) {
+              if (cur && cur.classList && cur.classList.contains("user-image-grid")) {
+                continue;
+              }
+              break;
+            }
           } else {
             break;
           }
@@ -383,6 +432,7 @@
         var config = data.config || {};
         var labels = data.labels || {};
         var tapClipMode = !!data.tapClipMode && !state.exportMode;
+        document.documentElement.style.colorScheme = data.isDarkCanvas ? "dark" : "light";
 
         document.body.className = themeClass(config.theme) +
           (tapClipMode ? " tap-clip-mode" : "") +
@@ -471,8 +521,15 @@
             if (!hasIncluded) return;
             anyVisible = true;
 
+            var includedBlocks = blocks.filter(function (b) { return b.included; });
+            var isUserImageOnly = turn.role === "USER" &&
+              includedBlocks.length > 0 &&
+              includedBlocks.every(function (b) { return b.type === "IMAGE" && !!b.imageUrl; });
+
             var turnEl = document.createElement("div");
-            turnEl.className = turn.role === "USER" ? "turn-group turn-user-card" : "turn-group";
+            turnEl.className = turn.role === "USER"
+              ? ("turn-group turn-user-card" + (isUserImageOnly ? " turn-user-images-only" : ""))
+              : "turn-group";
 
             if (turn.role === "USER") {
               var uLabel = document.createElement("div");
@@ -510,15 +567,44 @@
               hiddenRun = [];
             };
 
+            var userImageRun = [];
+            var flushUserImages = function () {
+              if (userImageRun.length === 0) return;
+              if (userImageRun.length === 1) {
+                var singleEl = createBlockEl(userImageRun[0], tapClipMode);
+                singleEl.classList.add("user-single-image");
+                turnEl.appendChild(singleEl);
+              } else {
+                var grid = document.createElement("div");
+                grid.className = "user-image-grid";
+                userImageRun.forEach(function (imgBlock) {
+                  var cellEl = createBlockEl(imgBlock, tapClipMode);
+                  cellEl.classList.add("user-grid-item");
+                  grid.appendChild(cellEl);
+                });
+                turnEl.appendChild(grid);
+              }
+              userImageRun = [];
+            };
+
             for (var bi = firstInc; bi <= lastInc; bi++) {
               var b = blocks[bi];
               if (b.included) {
                 flushOmission();
-                turnEl.appendChild(createBlockEl(b, tapClipMode));
+                if (turn.role === "USER" && b.type === "IMAGE" && b.imageUrl) {
+                  userImageRun.push(b);
+                } else {
+                  flushUserImages();
+                  if (b.type === "IMAGE" || (b.renderedMarkdown || "").trim().length > 0) {
+                    turnEl.appendChild(createBlockEl(b, tapClipMode));
+                  }
+                }
               } else {
+                flushUserImages();
                 hiddenRun.push(b.id);
               }
             }
+            flushUserImages();
 
             container.appendChild(turnEl);
           });

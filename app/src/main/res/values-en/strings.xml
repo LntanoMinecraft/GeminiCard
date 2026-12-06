@@ -53,6 +53,7 @@
     <string name="layout_quote">Quote card</string>
     <string name="quote_suggestion_text">Only a few short sentences remain — switch to Quote layout?</string>
     <string name="quote_suggestion_action">Use quote</string>
+    <string name="pure_image_guide_text">Image extracted — add a prompt or reply caption anytime</string>
     <string name="default_doc_title">Gemini Excerpt</string>
 
     <!-- Workbench Status & Hints -->
@@ -82,6 +83,22 @@
     <string name="block_type_table">Table</string>
     <string name="block_type_list">List</string>
     <string name="block_type_quote">Quote</string>
+    <string name="block_type_image">Image</string>
+    <string name="clip_add_prompt">Add prompt</string>
+    <string name="clip_edit_prompt">Edit prompt</string>
+    <string name="clip_add_reply_text">Add reply text</string>
+    <string name="clip_insert_image">Insert image</string>
+    <string name="clip_add_image">Add image</string>
+    <string name="clip_remove_image">Remove image</string>
+    <string name="clip_edit_block">Edit</string>
+    <string name="clip_move_up">Move up</string>
+    <string name="clip_move_down">Move down</string>
+    <string name="clip_delete_block">Delete</string>
+    <string name="clip_prompt_hint">Enter or paste prompt (text, images, or both)</string>
+    <string name="clip_reply_hint">Enter or paste Gemini reply text (Markdown supported)</string>
+    <string name="clip_edit_block_title">Edit block</string>
+    <string name="clip_image_added">Inserted %1$d image(s)</string>
+    <string name="clip_image_failed">Could not load selected image</string>
 
     <!-- Export Feedback -->
     <string name="export_working">Rendering lossless PNG…</string>
@@ -94,10 +111,22 @@
     <string name="style_screen_title">Style &amp; Preferences</string>
     <string name="section_card_style">Card layout</string>
     <string name="section_card_theme">Canvas theme</string>
+    <string name="theme_dynamic_auto">Dynamic color</string>
     <string name="theme_m3_light">Light Gray</string>
     <string name="theme_m3_dark">Dark Gray</string>
     <string name="theme_paper">Pure Paper</string>
     <string name="theme_mono_dark">Graphite</string>
+    <string name="theme_mist_editorial">Mist Editorial</string>
+    <string name="theme_warm_parchment">Warm Parchment</string>
+    <string name="theme_forest_ink">Forest Ink</string>
+    <string name="theme_midnight_slate">Midnight Slate</string>
+    <string name="theme_custom">Custom</string>
+    <string name="custom_theme_title">Custom colors</string>
+    <string name="custom_theme_canvas">Canvas background</string>
+    <string name="custom_theme_card">Card surface</string>
+    <string name="custom_theme_accent">Accent color</string>
+    <string name="custom_theme_reset">Reset defaults</string>
+    <string name="custom_theme_hex_hint">#RRGGBB</string>
     <string name="setting_layout_mode">Card mode</string>
     <string name="setting_hide_user_turns">Hide prompts</string>
     <string name="setting_hide_user_turns_desc">Export model replies only</string>

@@ -31,7 +31,16 @@ data class ExportConfig(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
   val language: AppLanguage = AppLanguage.SYSTEM,
   val enableHaptics: Boolean = true,
-)
+  val customCanvasHex: String = DEFAULT_CUSTOM_CANVAS_HEX,
+  val customCardHex: String = DEFAULT_CUSTOM_CARD_HEX,
+  val customAccentHex: String = DEFAULT_CUSTOM_ACCENT_HEX,
+) {
+  companion object {
+    const val DEFAULT_CUSTOM_CANVAS_HEX = "#EEF1F6"
+    const val DEFAULT_CUSTOM_CARD_HEX = "#FFFFFF"
+    const val DEFAULT_CUSTOM_ACCENT_HEX = "#1A73E8"
+  }
+}
 
 @Serializable
 data class BlockBound(

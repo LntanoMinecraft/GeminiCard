@@ -38,6 +38,9 @@ class PreferencesRepository(private val context: Context) {
     val THEME_MODE = stringPreferencesKey("theme_mode")
     val APP_LANGUAGE = stringPreferencesKey("app_language")
     val ENABLE_HAPTICS = booleanPreferencesKey("enable_haptics")
+    val CUSTOM_CANVAS_HEX = stringPreferencesKey("custom_canvas_hex")
+    val CUSTOM_CARD_HEX = stringPreferencesKey("custom_card_hex")
+    val CUSTOM_ACCENT_HEX = stringPreferencesKey("custom_accent_hex")
   }
 
   val configFlow: Flow<ExportConfig> = context.geminiCardDataStore.data
@@ -64,6 +67,12 @@ class PreferencesRepository(private val context: Context) {
         language = prefs[Keys.APP_LANGUAGE]?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
           ?: AppLanguage.SYSTEM,
         enableHaptics = prefs[Keys.ENABLE_HAPTICS] ?: true,
+        customCanvasHex = prefs[Keys.CUSTOM_CANVAS_HEX]?.takeIf { it.isNotBlank() }
+          ?: ExportConfig.DEFAULT_CUSTOM_CANVAS_HEX,
+        customCardHex = prefs[Keys.CUSTOM_CARD_HEX]?.takeIf { it.isNotBlank() }
+          ?: ExportConfig.DEFAULT_CUSTOM_CARD_HEX,
+        customAccentHex = prefs[Keys.CUSTOM_ACCENT_HEX]?.takeIf { it.isNotBlank() }
+          ?: ExportConfig.DEFAULT_CUSTOM_ACCENT_HEX,
       )
     }
 
@@ -86,6 +95,9 @@ class PreferencesRepository(private val context: Context) {
       prefs[Keys.THEME_MODE] = config.themeMode.name
       prefs[Keys.APP_LANGUAGE] = config.language.name
       prefs[Keys.ENABLE_HAPTICS] = config.enableHaptics
+      prefs[Keys.CUSTOM_CANVAS_HEX] = config.customCanvasHex
+      prefs[Keys.CUSTOM_CARD_HEX] = config.customCardHex
+      prefs[Keys.CUSTOM_ACCENT_HEX] = config.customAccentHex
     }
   }
 }

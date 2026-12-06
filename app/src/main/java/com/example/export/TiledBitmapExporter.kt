@@ -14,8 +14,8 @@ import com.example.model.BlockBound
 import com.example.model.ChatDocument
 import com.example.model.ExportConfig
 import com.example.model.RenderMetrics
-import com.example.model.ThemePreset
 import com.example.renderer.CardHtmlBridge
+import com.example.renderer.ResolvedCardTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -52,7 +52,7 @@ object TiledBitmapExporter {
     context: Context,
     document: ChatDocument,
     config: ExportConfig,
-    tokensJson: String,
+    resolvedTheme: ResolvedCardTheme,
     labels: CardHtmlBridge.RenderLabels,
   ): List<ExportedImageFile> {
     val targetWidthPx = config.exportWidthPx.coerceIn(720, 2160)
@@ -65,7 +65,7 @@ object TiledBitmapExporter {
       context = context,
       document = document,
       config = config,
-      tokensJson = tokensJson,
+      resolvedTheme = resolvedTheme,
       labels = labels,
       targetWidthPx = targetWidthPx,
     )
@@ -102,13 +102,14 @@ object TiledBitmapExporter {
     context: Context,
     document: ChatDocument,
     config: ExportConfig,
-    tokensJson: String,
+    resolvedTheme: ResolvedCardTheme,
     labels: CardHtmlBridge.RenderLabels,
     targetWidthPx: Int,
   ): List<Bitmap> = withContext(Dispatchers.Main) {
     val mainHandler = Handler(Looper.getMainLooper())
     val webView = WebView(context.applicationContext)
     webView.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+    webView.setBackgroundColor(resolvedTheme.canvasBgArgb)
 
     try {
       val metrics = loadAndMeasure(
@@ -117,7 +118,7 @@ object TiledBitmapExporter {
         mainHandler = mainHandler,
         document = document,
         config = config,
-        tokensJson = tokensJson,
+        resolvedTheme = resolvedTheme,
         labels = labels,
         targetWidthPx = targetWidthPx,
       )
@@ -148,8 +149,8 @@ object TiledBitmapExporter {
         maxPageHeightPx = SmartPaginator.DEFAULT_MAX_PAGE_HEIGHT_PX,
       )
 
-      val bgColor = canvasBackgroundFor(config.theme)
-      val footerColor = footerTextColorFor(config.theme)
+      val bgColor = resolvedTheme.canvasBgArgb
+      val footerColor = resolvedTheme.footerTextArgb
 
       pages.map { page ->
         renderSliceTiled(
@@ -174,7 +175,7 @@ object TiledBitmapExporter {
     mainHandler: Handler,
     document: ChatDocument,
     config: ExportConfig,
-    tokensJson: String,
+    resolvedTheme: ResolvedCardTheme,
     labels: CardHtmlBridge.RenderLabels,
     targetWidthPx: Int,
   ): RenderMetrics = suspendCancellableCoroutine { cont ->
@@ -216,10 +217,12 @@ object TiledBitmapExporter {
     webView.addJavascriptInterface(bridge, "AndroidBridge")
     webView.webViewClient = CardHtmlBridge.createOfflineWebViewClient(context) {
       CardHtmlBridge.evaluateEnableSystemFont(webView)
-      CardHtmlBridge.evaluateApplyTokens(webView, tokensJson)
+      CardHtmlBridge.evaluateApplyTokens(webView, resolvedTheme.cssVariablesJson)
       val payload = CardHtmlBridge.buildRenderPayloadJson(
+        context = context,
         document = document,
         config = config,
+        isDarkCanvas = resolvedTheme.isDarkCanvas,
         tapClipMode = false,
         labels = labels,
         requestId = 0L,
@@ -280,17 +283,5 @@ object TiledBitmapExporter {
     }
 
     return output
-  }
-
-  private fun canvasBackgroundFor(preset: ThemePreset): Int = when (preset) {
-    ThemePreset.M3_DARK -> 0xFF131518.toInt()
-    ThemePreset.PAPER -> 0xFFF5F4F0.toInt()
-    ThemePreset.MONO_DARK -> 0xFF0F1012.toInt()
-    ThemePreset.M3_LIGHT -> 0xFFF3F5F8.toInt()
-  }
-
-  private fun footerTextColorFor(preset: ThemePreset): Int = when (preset) {
-    ThemePreset.M3_DARK, ThemePreset.MONO_DARK -> 0xFF949BA8.toInt()
-    ThemePreset.PAPER, ThemePreset.M3_LIGHT -> 0xFF6B717C.toInt()
   }
 }

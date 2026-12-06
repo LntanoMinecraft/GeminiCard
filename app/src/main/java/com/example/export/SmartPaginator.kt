@@ -33,9 +33,26 @@ object SmartPaginator {
 
     val sortedBlocks = blocks
       .filter { it.bottomPx > it.topPx }
-      .sortedBy { it.topPx }
+      .sortedWith(compareBy<BlockBound> { it.topPx }.thenBy { it.bottomPx })
 
-    if (sortedBlocks.isEmpty()) {
+    // Merge vertically overlapping blocks (e.g. 2-column USER image grid items sharing a row)
+    // so pagination cuts never slice through any sibling image or content block.
+    val atomicSpans = mutableListOf<BlockBound>()
+    for (b in sortedBlocks) {
+      val clampedBottom = b.bottomPx.coerceAtMost(safeTotal)
+      val clampedTop = b.topPx.coerceIn(0, clampedBottom)
+      if (clampedBottom <= clampedTop) continue
+      val last = atomicSpans.lastOrNull()
+      if (last != null && clampedTop < last.bottomPx) {
+        atomicSpans[atomicSpans.lastIndex] = last.copy(
+          bottomPx = maxOf(last.bottomPx, clampedBottom)
+        )
+      } else {
+        atomicSpans.add(BlockBound(b.id, clampedTop, clampedBottom))
+      }
+    }
+
+    if (atomicSpans.isEmpty()) {
       return fallbackEqualSlices(safeTotal, maxPageHeightPx)
     }
 
@@ -43,15 +60,13 @@ object SmartPaginator {
     var pageStart = 0
     var prevBlock: BlockBound? = null
 
-    for (block in sortedBlocks) {
-      val clampedBottom = block.bottomPx.coerceAtMost(safeTotal)
-      val clampedTop = block.topPx.coerceIn(0, clampedBottom)
-      val wouldExceed = (clampedBottom - pageStart) > maxPageHeightPx
+    for (block in atomicSpans) {
+      val wouldExceed = (block.bottomPx - pageStart) > maxPageHeightPx
 
       if (wouldExceed && prevBlock != null && prevBlock.bottomPx > pageStart) {
-        val cutY = if (clampedTop >= prevBlock.bottomPx) {
-          // Exact midpoint of gap between previous block and current block
-          (prevBlock.bottomPx + clampedTop) / 2
+        val cutY = if (block.topPx >= prevBlock.bottomPx) {
+          // Exact midpoint of gap between previous atomic span and current atomic span
+          (prevBlock.bottomPx + block.topPx) / 2
         } else {
           prevBlock.bottomPx
         }.coerceIn(pageStart + 1, safeTotal)
@@ -59,7 +74,7 @@ object SmartPaginator {
         rawRanges.add(pageStart until cutY)
         pageStart = cutY
       }
-      prevBlock = BlockBound(block.id, clampedTop, clampedBottom)
+      prevBlock = block
     }
 
     if (pageStart < safeTotal) {

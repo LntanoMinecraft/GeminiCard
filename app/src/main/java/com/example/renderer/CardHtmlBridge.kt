@@ -3,6 +3,7 @@ package com.example.renderer
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -11,6 +12,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.R
+import com.example.data.CardImageStore
+import com.example.model.BlockType
 import com.example.model.ChatDocument
 import com.example.model.ExportConfig
 import com.example.model.RenderMetrics
@@ -20,6 +23,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.FileInputStream
 
 object CardHtmlBridge {
@@ -46,6 +50,8 @@ object CardHtmlBridge {
     val type: String,
     val renderedMarkdown: String,
     val included: Boolean,
+    val imageUrl: String? = null,
+    val imageCaption: String? = null,
   )
 
   @Serializable
@@ -62,6 +68,7 @@ object CardHtmlBridge {
     val title: String,
     val createdAtText: String,
     val tapClipMode: Boolean,
+    val isDarkCanvas: Boolean,
     val config: ExportConfig,
     val labels: RenderLabels,
     val turns: List<RenderTurnDto>,
@@ -130,6 +137,7 @@ object CardHtmlBridge {
     }
   }
 
+  @Suppress("DEPRECATION")
   @SuppressLint("SetJavaScriptEnabled")
   fun configureCardWebView(webView: WebView) {
     webView.settings.apply {
@@ -141,6 +149,12 @@ object CardHtmlBridge {
       useWideViewPort = false
       loadWithOverviewMode = false
       textZoom = 100
+      // Prevent Android dark mode from algorithmically inverting light card templates
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        isAlgorithmicDarkeningAllowed = false
+      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        forceDark = WebSettings.FORCE_DARK_OFF
+      }
     }
     val cookieManager = CookieManager.getInstance()
     cookieManager.setAcceptCookie(true)
@@ -158,6 +172,20 @@ object CardHtmlBridge {
     }
     val path = uri.path.orEmpty()
     return when {
+      path.startsWith("/card_images/") -> {
+        val fileName = path.removePrefix("/card_images/").trim()
+        if (fileName.isEmpty() || fileName.contains('/') || fileName.contains("..")) return null
+        val dir = CardImageStore.imagesDir(context).canonicalFile
+        val target = runCatching { File(dir, fileName).canonicalFile }.getOrNull() ?: return null
+        if (target.parentFile != dir || !target.exists()) return null
+        runCatching {
+          WebResourceResponse(
+            mimeTypeFor(fileName),
+            null,
+            FileInputStream(target),
+          )
+        }.getOrNull()
+      }
       path == "/res/font/google_sans_flex.ttf" -> {
         val sysFont = SystemFontResolver.findSystemGoogleSansFlexFile() ?: return null
         runCatching {
@@ -189,18 +217,24 @@ object CardHtmlBridge {
   }
 
   private fun mimeTypeFor(path: String): String = when {
-    path.endsWith(".html") -> "text/html"
-    path.endsWith(".css") -> "text/css"
-    path.endsWith(".js") -> "application/javascript"
-    path.endsWith(".woff2") -> "font/woff2"
-    path.endsWith(".ttf") -> "font/ttf"
-    path.endsWith(".svg") -> "image/svg+xml"
+    path.endsWith(".html", ignoreCase = true) -> "text/html"
+    path.endsWith(".css", ignoreCase = true) -> "text/css"
+    path.endsWith(".js", ignoreCase = true) -> "application/javascript"
+    path.endsWith(".woff2", ignoreCase = true) -> "font/woff2"
+    path.endsWith(".ttf", ignoreCase = true) -> "font/ttf"
+    path.endsWith(".svg", ignoreCase = true) -> "image/svg+xml"
+    path.endsWith(".jpg", ignoreCase = true) || path.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
+    path.endsWith(".png", ignoreCase = true) -> "image/png"
+    path.endsWith(".webp", ignoreCase = true) -> "image/webp"
+    path.endsWith(".gif", ignoreCase = true) -> "image/gif"
     else -> "application/octet-stream"
   }
 
   fun buildRenderPayloadJson(
+    context: Context,
     document: ChatDocument,
     config: ExportConfig,
+    isDarkCanvas: Boolean,
     tapClipMode: Boolean,
     labels: RenderLabels,
     requestId: Long = 0L,
@@ -210,6 +244,7 @@ object CardHtmlBridge {
       title = document.title,
       createdAtText = document.createdAtText,
       tapClipMode = tapClipMode,
+      isDarkCanvas = isDarkCanvas,
       config = config,
       labels = labels,
       turns = document.turns.map { turn ->
@@ -218,11 +253,18 @@ object CardHtmlBridge {
           role = turn.role.name,
           included = turn.included,
           blocks = turn.blocks.map { block ->
+            val resolvedImg = if (block.type == BlockType.IMAGE) {
+              CardImageStore.toWebViewSrc(context, block.imageUri)
+            } else {
+              null
+            }
             RenderBlockDto(
               id = block.id,
               type = block.type.name,
-              renderedMarkdown = block.effectiveMarkdown(),
+              renderedMarkdown = if (block.type == BlockType.IMAGE) "" else block.effectiveMarkdown(),
               included = block.included,
+              imageUrl = resolvedImg,
+              imageCaption = block.imageCaption,
             )
           }
         )
