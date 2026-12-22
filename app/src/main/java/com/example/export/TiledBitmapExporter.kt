@@ -45,7 +45,41 @@ object TiledBitmapExporter {
 
   private const val TILE_HEIGHT_PX = 2048
   private const val PAGE_FOOTER_HEIGHT_PX = 68
+  private const val DEFAULT_FILENAME_PREFIX = "GeminiCard"
+  private const val MAX_FILENAME_TITLE_CHARS = 40
+  private val ILLEGAL_FILENAME_CHARS = Regex("""[\\/:*?"<>|\u0000-\u001F\u007F]""")
+  private val INVISIBLE_FILENAME_CHARS = Regex("""[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]""")
+  private val WHITESPACE_OR_UNDERSCORE = Regex("""[\s_]+""")
   private val requestCounter = AtomicLong(100L)
+
+  /**
+   * 将生效标题清洗为跨文件系统与 MediaStore 安全的文件名前缀；
+   * 标题留空、已隐藏或清洗后无有效字符时统一回退为 GeminiCard。
+   */
+  internal fun sanitizeExportTitle(rawTitle: String): String {
+    val cleaned = rawTitle
+      .replace(INVISIBLE_FILENAME_CHARS, "")
+      .replace(ILLEGAL_FILENAME_CHARS, " ")
+      .replace(WHITESPACE_OR_UNDERSCORE, "_")
+      .trim('.', '_', '-', ' ')
+    if (cleaned.isEmpty()) return DEFAULT_FILENAME_PREFIX
+    val truncated = cleaned.take(MAX_FILENAME_TITLE_CHARS).trim('.', '_', '-', ' ')
+    return truncated.ifEmpty { DEFAULT_FILENAME_PREFIX }
+  }
+
+  internal fun buildExportFileName(
+    effectiveTitle: String,
+    timestamp: Long,
+    pageIndex: Int,
+    totalPages: Int,
+  ): String {
+    val prefix = sanitizeExportTitle(effectiveTitle)
+    return if (totalPages <= 1) {
+      "${prefix}_${timestamp}.png"
+    } else {
+      "${prefix}_${timestamp}_p${pageIndex}_of_${totalPages}.png"
+    }
+  }
 
   @SuppressLint("SetJavaScriptEnabled")
   suspend fun exportToPngFiles(
@@ -73,13 +107,15 @@ object TiledBitmapExporter {
     return withContext(Dispatchers.IO) {
       val timestamp = System.currentTimeMillis()
       val total = renderedBitmaps.size
+      val effectiveTitle = document.effectiveTitle
       renderedBitmaps.mapIndexed { idx, bmp ->
         val pageNo = idx + 1
-        val name = if (total == 1) {
-          "GeminiCard_${timestamp}.png"
-        } else {
-          "GeminiCard_${timestamp}_p${pageNo}_of_${total}.png"
-        }
+        val name = buildExportFileName(
+          effectiveTitle = effectiveTitle,
+          timestamp = timestamp,
+          pageIndex = pageNo,
+          totalPages = total,
+        )
         val outFile = File(exportDir, name)
         FileOutputStream(outFile).use { fos ->
           bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)

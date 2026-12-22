@@ -53,10 +53,24 @@ enum class ThemePreset(
 data class ChatDocument(
   val id: String,
   val title: String = "Gemini 对话摘录",
+  val originalTitle: String = title,
+  val hideTitle: Boolean = false,
   val sourceUrl: String? = null,
   val createdAtText: String,
   val turns: List<ChatTurn>,
-)
+) {
+  /**
+   * 实际用于卡片渲染与导出文件名的生效标题；当开启隐藏或标题留空时返回空串。
+   */
+  val effectiveTitle: String
+    get() = if (hideTitle) "" else title.trim()
+
+  /**
+   * 标记用户是否已偏离原始标题（含自定义改名、清空或隐藏），用于决定「恢复默认」可用性及避免误覆盖。
+   */
+  val isTitleModified: Boolean
+    get() = hideTitle || title.trim() != originalTitle.trim()
+}
 
 @Serializable
 data class ChatTurn(

@@ -674,12 +674,64 @@ body.tap-clip-mode .user-image-grid .content-block {
   color: var(--card-text);
 }
 
-/* Display math container: borderless tonal surface */
+/* Display math container: borderless tonal surface & CJK/scaling typography */
 .content-block[data-block-type="MATH"] {
   background: var(--code-bg);
   border: none;
   border-radius: 14px;
-  padding: 6px 12px;
+  padding: 10px 14px;
+}
+
+.katex {
+  font-size: 1.08em;
+  color: inherit;
+}
+
+/* 绑定公式内中文与文本节点到卡片正文字体，保证中英混排清晰统一 */
+.katex .mtext,
+.katex .cjk_fallback {
+  font-family: var(--font-sans) !important;
+  font-variation-settings: "ROND" 100;
+}
+
+.katex-display {
+  margin: 0.5em 0;
+  padding: 3px 0;
+  max-width: 100%;
+  overflow: visible;
+  text-align: center;
+}
+
+.content-block[data-block-type="MATH"] .katex-display {
+  margin: 0;
+}
+
+.katex-display > .katex {
+  display: inline-block;
+  text-align: initial;
+  white-space: nowrap;
+}
+
+.katex-display.gc-math-scaled {
+  text-align: left;
+  position: relative;
+}
+
+.katex-display.gc-math-scaled > .katex {
+  display: inline-block;
+  transform-origin: left top;
+}
+
+.gc-inline-math-fit {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  overflow: visible;
+}
+
+.gc-inline-math-fit > .katex {
+  display: inline-block;
+  transform-origin: left top;
 }
 
 /* Folded omission pill: pure tonal surface, no border */

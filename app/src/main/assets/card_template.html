@@ -95,6 +95,234 @@
         return div;
       }
 
+      function escHtmlText(str) {
+        return String(str || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      // 在 Markdown 解析前扫描并保护代码块与全部 LaTeX 公式（$$...$$、\[...\]、\(...\)、$...$）
+      function extractMathPlaceholders(source) {
+        var text = String(source || "").replace(/\r\n/g, "\n");
+        var len = text.length;
+        var out = [];
+        var mathList = [];
+        var i = 0;
+
+        function pushMath(tex, display, rawDelim) {
+          var idx = mathList.length;
+          var key = "\uE200" + idx + "\uE201";
+          mathList.push({ key: key, tex: tex.trim(), display: !!display, raw: rawDelim });
+          out.push(key);
+        }
+
+        function findClosingDoubleDollar(startPos) {
+          var j = startPos;
+          while (j < len) {
+            var c = text.charAt(j);
+            if (c === "\\" && j + 1 < len) {
+              var nextC = text.charAt(j + 1);
+              if (nextC === "\\" || nextC === "$") {
+                j += 2;
+                continue;
+              }
+            }
+            if (c === "$" && j + 1 < len && text.charAt(j + 1) === "$") {
+              return j;
+            }
+            j++;
+          }
+          return -1;
+        }
+
+        function findClosingSlashDelim(startPos, endChar) {
+          var j = startPos;
+          while (j < len) {
+            if (text.charAt(j) === "\\" && j + 1 < len) {
+              var nextC = text.charAt(j + 1);
+              if (nextC === "\\") {
+                j += 2;
+                continue;
+              }
+              if (nextC === endChar) {
+                return j;
+              }
+              j += 2;
+              continue;
+            }
+            j++;
+          }
+          return -1;
+        }
+
+        function findClosingSingleDollar(startPos) {
+          var j = startPos;
+          while (j < len) {
+            var c = text.charAt(j);
+            if (c === "\\" && j + 1 < len) {
+              j += 2;
+              continue;
+            }
+            if (c === "\n" && j + 1 < len && text.charAt(j + 1) === "\n") {
+              return -1;
+            }
+            if (c === "$") {
+              if (j + 1 < len && text.charAt(j + 1) === "$") {
+                return -1;
+              }
+              return j;
+            }
+            j++;
+          }
+          return -1;
+        }
+
+        while (i < len) {
+          // 1. 跳过围栏代码块（``` 或 ~~~），防止误将代码里的 $ 解析为公式
+          if (i === 0 || text.charAt(i - 1) === "\n") {
+            var lineEnd = text.indexOf("\n", i);
+            var curLine = lineEnd === -1 ? text.slice(i) : text.slice(i, lineEnd);
+            var fenceM = curLine.match(/^\s*(`{3,}|~{3,})/);
+            if (fenceM) {
+              var fenceChar = fenceM[1].charAt(0);
+              var fenceLen = fenceM[1].length;
+              var closeFenceRe = new RegExp("^\\s*" + (fenceChar === "`" ? "`" : "~") + "{" + fenceLen + ",}\\s*$");
+              var blockEnd = lineEnd === -1 ? len : lineEnd + 1;
+              while (blockEnd < len) {
+                var nextNl = text.indexOf("\n", blockEnd);
+                var nextLine = nextNl === -1 ? text.slice(blockEnd) : text.slice(blockEnd, nextNl);
+                blockEnd = nextNl === -1 ? len : nextNl + 1;
+                if (closeFenceRe.test(nextLine)) break;
+              }
+              out.push(text.slice(i, blockEnd));
+              i = blockEnd;
+              continue;
+            }
+          }
+
+          var ch = text.charAt(i);
+
+          // 2. 跳过行内代码 `...`
+          if (ch === "`") {
+            var tickEnd = i;
+            while (tickEnd < len && text.charAt(tickEnd) === "`") tickEnd++;
+            var tickCount = tickEnd - i;
+            var closer = text.indexOf(text.slice(i, tickEnd), tickEnd);
+            if (closer !== -1) {
+              out.push(text.slice(i, closer + tickCount));
+              i = closer + tickCount;
+              continue;
+            }
+            out.push(text.slice(i, tickEnd));
+            i = tickEnd;
+            continue;
+          }
+
+          // 3. 反斜杠转义与 \[...\] / \(...\) 定界符
+          if (ch === "\\" && i + 1 < len) {
+            var next = text.charAt(i + 1);
+            if (next === "\\" || next === "$") {
+              out.push(ch + next);
+              i += 2;
+              continue;
+            }
+            if (next === "[") {
+              var closeBracket = findClosingSlashDelim(i + 2, "]");
+              if (closeBracket !== -1) {
+                var texB = text.slice(i + 2, closeBracket);
+                if (texB.trim().length > 0) {
+                  pushMath(texB, true, text.slice(i, closeBracket + 2));
+                  i = closeBracket + 2;
+                  continue;
+                }
+              }
+            }
+            if (next === "(") {
+              var closeParen = findClosingSlashDelim(i + 2, ")");
+              if (closeParen !== -1) {
+                var texP = text.slice(i + 2, closeParen);
+                if (texP.trim().length > 0) {
+                  pushMath(texP, false, text.slice(i, closeParen + 2));
+                  i = closeParen + 2;
+                  continue;
+                }
+              }
+            }
+          }
+
+          // 4. 块级 $$...$$
+          if (ch === "$" && i + 1 < len && text.charAt(i + 1) === "$") {
+            var closeDD = findClosingDoubleDollar(i + 2);
+            if (closeDD !== -1) {
+              var texDD = text.slice(i + 2, closeDD);
+              if (texDD.trim().length > 0) {
+                pushMath(texDD, true, text.slice(i, closeDD + 2));
+                i = closeDD + 2;
+                continue;
+              }
+            }
+          }
+
+          // 5. 行内 $...$（避开货币金额如 $50 和 $100）
+          if (ch === "$" && (i + 1 >= len || text.charAt(i + 1) !== "$")) {
+            var closeD = findClosingSingleDollar(i + 1);
+            if (closeD !== -1) {
+              var texD = text.slice(i + 1, closeD);
+              var afterChar = closeD + 1 < len ? text.charAt(closeD + 1) : "";
+              var hasTexCmd = texD.indexOf("\\") !== -1;
+              var validEdges = hasTexCmd || (!/^\s/.test(texD) && !/\s$/.test(texD));
+              if (texD.trim().length > 0 && validEdges && !/[0-9]/.test(afterChar)) {
+                pushMath(texD, false, text.slice(i, closeD + 1));
+                i = closeD + 1;
+                continue;
+              }
+            }
+          }
+
+          out.push(ch);
+          i++;
+        }
+
+        return { masked: out.join(""), mathList: mathList };
+      }
+
+      function renderMarkdownWithMath(rawMarkdown) {
+        var extracted = extractMathPlaceholders(rawMarkdown);
+        var html = md.render(extracted.masked);
+        if (!extracted.mathList.length) return html;
+
+        for (var i = 0; i < extracted.mathList.length; i++) {
+          var item = extracted.mathList[i];
+          var rendered;
+          if (window.katex && typeof window.katex.renderToString === "function") {
+            try {
+              rendered = window.katex.renderToString(item.tex, {
+                displayMode: item.display,
+                throwOnError: false,
+                strict: "ignore",
+                trust: false
+              });
+            } catch (e) {
+              rendered = '<span class="katex-fallback">' + escHtmlText(item.raw) + "</span>";
+            }
+          } else {
+            rendered = '<span class="katex-fallback">' + escHtmlText(item.raw) + "</span>";
+          }
+
+          if (item.display) {
+            html = html
+              .split("<p>" + item.key + "</p>").join(rendered)
+              .split("<br/>" + item.key + "<br/>").join(rendered)
+              .split("<br/>" + item.key).join(rendered)
+              .split(item.key + "<br/>").join(rendered);
+          }
+          html = html.split(item.key).join(rendered);
+        }
+        return html;
+      }
+
       function createBlockEl(block, tapClipMode) {
         var el = document.createElement("div");
         el.className = "content-block measure-block";
@@ -115,11 +343,10 @@
             cap.textContent = block.imageCaption;
             el.appendChild(cap);
           }
-        } else {
+        } else if (block.type === "CODE") {
           el.innerHTML = md.render(block.renderedMarkdown || "");
-          if (window.renderMathInElement) {
-            window.renderMathInElement(el);
-          }
+        } else {
+          el.innerHTML = renderMarkdownWithMath(block.renderedMarkdown || "");
         }
 
         el.addEventListener("click", function (ev) {
@@ -262,6 +489,98 @@
         });
       }
 
+      // 超长公式自动按比例缩放，适配卡片宽度并收紧垂直高度，防止预览与静态 PNG 导出截断
+      function fitMathBlocksToCard(container) {
+        if (!container) return;
+
+        // 1. 块级公式 (.katex-display)
+        var displays = container.querySelectorAll(".katex-display");
+        Array.prototype.forEach.call(displays, function (displayEl) {
+          var katexEl = null;
+          var children = displayEl.children || [];
+          for (var ci = 0; ci < children.length; ci++) {
+            if (children[ci].classList && children[ci].classList.contains("katex")) {
+              katexEl = children[ci];
+              break;
+            }
+          }
+          if (!katexEl) katexEl = displayEl.querySelector(".katex");
+          if (!katexEl) return;
+
+          // 先复位上次缩放，避免预览与导出宽度切换时重复叠加缩放
+          displayEl.classList.remove("gc-math-scaled");
+          displayEl.style.height = "";
+          katexEl.style.transform = "";
+          katexEl.style.transformOrigin = "";
+
+          var availW = displayEl.clientWidth;
+          if (!availW || availW <= 20) return;
+
+          var htmlEl = katexEl.querySelector(".katex-html") || katexEl;
+          var kRect = katexEl.getBoundingClientRect();
+          var hRect = htmlEl.getBoundingClientRect();
+          var naturalW = Math.max(kRect.width, hRect.width, htmlEl.scrollWidth || 0, katexEl.scrollWidth || 0);
+          var naturalH = Math.max(kRect.height, hRect.height, katexEl.offsetHeight || 0);
+
+          if (naturalW > availW - 2 && naturalH > 0) {
+            var scale = Math.max(0.38, (availW - 2) / naturalW);
+            var cs = window.getComputedStyle(displayEl);
+            var padV = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+            displayEl.classList.add("gc-math-scaled");
+            katexEl.style.transformOrigin = "left top";
+            katexEl.style.transform = "scale(" + scale.toFixed(4) + ")";
+            displayEl.style.height = Math.ceil(naturalH * scale + padV + 2) + "px";
+          }
+        });
+
+        // 2. 超长行内公式保护性缩放，避免撑破段落或表格单元格
+        var allInline = container.querySelectorAll(".katex");
+        Array.prototype.forEach.call(allInline, function (katexEl) {
+          if (katexEl.closest && katexEl.closest(".katex-display")) return;
+
+          var parent = katexEl.parentNode;
+          if (parent && parent.classList && parent.classList.contains("gc-inline-math-fit")) {
+            parent.style.width = "";
+            parent.style.height = "";
+            katexEl.style.transform = "";
+            katexEl.style.transformOrigin = "";
+          }
+
+          var hostBlock = katexEl.closest ? katexEl.closest("td, th, li, p, blockquote, .content-block") : null;
+          if (!hostBlock) return;
+          var hostStyle = window.getComputedStyle(hostBlock);
+          var hostAvailW = hostBlock.clientWidth -
+            (parseFloat(hostStyle.paddingLeft) || 0) -
+            (parseFloat(hostStyle.paddingRight) || 0);
+          if (!hostAvailW || hostAvailW <= 20) return;
+
+          var htmlEl = katexEl.querySelector(".katex-html") || katexEl;
+          var kRect = katexEl.getBoundingClientRect();
+          var hRect = htmlEl.getBoundingClientRect();
+          var naturalW = Math.max(kRect.width, hRect.width, htmlEl.scrollWidth || 0);
+          var naturalH = Math.max(kRect.height, hRect.height, katexEl.offsetHeight || 0);
+
+          if (naturalW > hostAvailW - 2 && naturalH > 0) {
+            var wrap = parent && parent.classList && parent.classList.contains("gc-inline-math-fit")
+              ? parent
+              : null;
+            if (!wrap && parent) {
+              wrap = document.createElement("span");
+              wrap.className = "gc-inline-math-fit";
+              parent.insertBefore(wrap, katexEl);
+              wrap.appendChild(katexEl);
+            }
+            if (wrap) {
+              var scale = Math.max(0.45, (hostAvailW - 2) / naturalW);
+              wrap.style.width = Math.ceil(naturalW * scale) + "px";
+              wrap.style.height = Math.ceil(naturalH * scale) + "px";
+              katexEl.style.transformOrigin = "left top";
+              katexEl.style.transform = "scale(" + scale.toFixed(4) + ")";
+            }
+          }
+        });
+      }
+
       var remeasureTimer = null;
 
       function scheduleRemeasure(requestId) {
@@ -391,6 +710,8 @@
                     removeFailedImage(img);
                   }
                 });
+                // 字体与图片就绪后重算公式缩放，保证 SmartPaginator 块坐标准确
+                fitMathBlocksToCard(currentRoot);
 
                 var rootRect = currentRoot.getBoundingClientRect();
                 var blocks = [];
@@ -479,32 +800,39 @@
           divider.className = "quote-divider";
           sheet.appendChild(divider);
 
-          var meta = document.createElement("div");
-          meta.className = "quote-meta";
-          var leftMeta = document.createElement("span");
-          leftMeta.textContent = config.showWatermark && config.watermarkText
+          var quoteLeftText = config.showWatermark && config.watermarkText
             ? config.watermarkText
-            : (data.title || "");
-          var rightMeta = document.createElement("span");
-          rightMeta.textContent = data.createdAtText || "";
-          meta.appendChild(leftMeta);
-          meta.appendChild(rightMeta);
-          sheet.appendChild(meta);
+            : ((data.title || "").trim());
+          var quoteRightText = data.createdAtText || "";
+          if (quoteLeftText || quoteRightText) {
+            var meta = document.createElement("div");
+            meta.className = "quote-meta";
+            var leftMeta = document.createElement("span");
+            leftMeta.textContent = quoteLeftText;
+            var rightMeta = document.createElement("span");
+            rightMeta.textContent = quoteRightText;
+            meta.appendChild(leftMeta);
+            meta.appendChild(rightMeta);
+            sheet.appendChild(meta);
+          }
         } else {
-          // CHAT layout
-          var header = document.createElement("div");
-          header.className = "card-header measure-block";
-          header.setAttribute("data-block-id", "__header__");
+          // CHAT layout：标题为空或隐藏时完全不渲染 .card-header，不留多余空白
+          var trimmedTitle = (data.title || "").trim();
+          if (trimmedTitle.length > 0) {
+            var header = document.createElement("div");
+            header.className = "card-header measure-block";
+            header.setAttribute("data-block-id", "__header__");
 
-          var titleEl = document.createElement("h1");
-          titleEl.className = "card-title";
-          titleEl.textContent = data.title || "";
-          var dateEl = document.createElement("span");
-          dateEl.className = "card-date";
-          dateEl.textContent = data.createdAtText || "";
-          header.appendChild(titleEl);
-          header.appendChild(dateEl);
-          sheet.appendChild(header);
+            var titleEl = document.createElement("h1");
+            titleEl.className = "card-title";
+            titleEl.textContent = trimmedTitle;
+            var dateEl = document.createElement("span");
+            dateEl.className = "card-date";
+            dateEl.textContent = data.createdAtText || "";
+            header.appendChild(titleEl);
+            header.appendChild(dateEl);
+            sheet.appendChild(header);
+          }
 
           var container = document.createElement("div");
           container.className = "turns-container";
@@ -635,6 +963,7 @@
         state.lastRequestId = data.requestId || 0;
         root.appendChild(sheet);
         fitTablesToCard(root);
+        fitMathBlocksToCard(root);
         bindImageHandlers(root, state.lastRequestId);
         measureAndNotify(state.lastRequestId);
       }
@@ -652,7 +981,9 @@
         enableSystemGoogleSansFlex: enableSystemGoogleSansFlex,
         renderCard: renderCard,
         setExportMode: setExportMode,
-        measureNow: measureAndNotify
+        measureNow: measureAndNotify,
+        fitMathBlocksToCard: fitMathBlocksToCard,
+        renderMarkdownWithMath: renderMarkdownWithMath
       };
     })();
   </script>

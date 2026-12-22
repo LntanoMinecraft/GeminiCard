@@ -9,8 +9,10 @@ object SentenceSplitter {
 
   private val PROTECTED_REGEX = Regex(
     pattern = buildString {
-      append("""\$\$[\s\S]+?\$\$""") // Display math
-      append("""|\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$""") // Inline math
+      append("""\$\$[\s\S]+?\$\$""") // Display math $$...$$
+      append("""|\\\[[\s\S]+?\\\]""") // Display math \[...\]
+      append("""|\\\([\s\S]+?\\\)""") // Inline math \(...\)
+      append("""|\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$""") // Inline math $...$
       append("""|`[^`\n]+`""") // Inline code
       append("""|https?://[^\s)\]>]+""") // URLs
       append("""|\b\d+(?:\.\d+)+\b""") // Decimals and version numbers (3.14, 1.0.0)

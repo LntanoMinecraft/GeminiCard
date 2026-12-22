@@ -268,6 +268,18 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
   // ---- Free Editing & Local Image Insertion (all Undo-tracked) ----
 
+  fun updateDocumentTitle(newTitle: String, hideTitle: Boolean) {
+    val normalized = ShareLinkExtractor.normalizeUnicodeText(newTitle)
+      .replace(Regex("""\s+"""), " ")
+      .trim()
+    mutateDocument { doc ->
+      doc.copy(
+        title = normalized,
+        hideTitle = hideTitle,
+      )
+    }
+  }
+
   fun prependUserTurn(
     promptText: String,
     imagePaths: List<String> = emptyList(),
@@ -300,12 +312,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
       blocks = blocks,
     )
     mutateDocument { doc ->
-      val updatedTitle = if (cleaned.isNotEmpty() && (
-          ShareLinkExtractor.isGenericGeminiTitle(doc.title) ||
-            doc.title == "Gemini 对话摘录" ||
-            doc.title == "Gemini Excerpt"
-          )
-      ) {
+      val canAutoPromoteTitle = !doc.isTitleModified && (
+        ShareLinkExtractor.isGenericGeminiTitle(doc.title) ||
+          doc.title == "Gemini 对话摘录" ||
+          doc.title == "Gemini Excerpt"
+        )
+      val updatedTitle = if (cleaned.isNotEmpty() && canAutoPromoteTitle) {
         cleaned.replace(Regex("""\s+"""), " ").take(18).trimEnd().ifBlank { doc.title }
       } else {
         doc.title

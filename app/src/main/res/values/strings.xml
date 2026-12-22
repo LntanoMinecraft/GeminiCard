@@ -56,6 +56,16 @@
     <string name="pure_image_guide_text">已提取纯图画作，可按需补充提问或配图说明</string>
     <string name="default_doc_title">Gemini 对话摘录</string>
 
+    <!-- Custom Document Title -->
+    <string name="title_edit_dialog_title">编辑卡片标题</string>
+    <string name="title_edit_field_hint">输入自定义标题（留空即隐藏）</string>
+    <string name="title_clear_action">清空标题</string>
+    <string name="title_hide_toggle">隐藏卡片标题</string>
+    <string name="title_hide_toggle_desc">不渲染顶部标题栏，不留额外空白</string>
+    <string name="title_restore_default">恢复默认</string>
+    <string name="title_hidden_placeholder">标题已隐藏</string>
+    <string name="clip_card_title_label">卡片标题</string>
+
     <!-- Workbench Status & Hints -->
     <string name="status_blocks_count">%1$d/%2$d 块</string>
     <string name="status_pages_estimate">约 %1$d 页</string>

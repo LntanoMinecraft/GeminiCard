@@ -1,8 +1,10 @@
 package com.example
 
 import com.example.export.SmartPaginator
+import com.example.export.TiledBitmapExporter
 import com.example.model.BlockBound
 import com.example.model.BlockType
+import com.example.model.ChatDocument
 import com.example.model.ExportConfig
 import com.example.model.Role
 import com.example.model.ThemePreset
@@ -566,5 +568,95 @@ class GeminiCardCoreTest {
         assertFalse("Cut line $cutY must not slice block ${block.id} [${block.topPx}, ${block.bottomPx}]", cutsInside)
       }
     }
+  }
+
+  @Test
+  fun chatDocument_preservesOriginalTitleAndResolvesEffectiveTitle() {
+    val doc = MarkdownBlockParser.parseMarkdown(
+      rawInput = "Q: 组合数学题\nA: 结果为 $\\binom{10-k}{4}$。",
+      title = "组合数学笔记",
+    )
+    assertEquals("组合数学笔记", doc.title)
+    assertEquals("组合数学笔记", doc.originalTitle)
+    assertEquals("组合数学笔记", doc.effectiveTitle)
+    assertFalse(doc.isTitleModified)
+
+    val renamed = doc.copy(title = "  新标题  ")
+    assertEquals("新标题", renamed.effectiveTitle)
+    assertEquals("组合数学笔记", renamed.originalTitle)
+    assertTrue(renamed.isTitleModified)
+
+    val blank = doc.copy(title = "   ")
+    assertEquals("", blank.effectiveTitle)
+    assertTrue(blank.isTitleModified)
+
+    val hidden = doc.copy(title = "仍有文字", hideTitle = true)
+    assertEquals("", hidden.effectiveTitle)
+    assertTrue(hidden.isTitleModified)
+  }
+
+  @Test
+  fun tiledBitmapExporter_sanitizesCustomTitleAndFallsBackWhenEmptyOrHidden() {
+    assertEquals(
+      "组合数学_推导_1700000000000.png",
+      TiledBitmapExporter.buildExportFileName("组合数学: 推导 / ?*", 1700000000000L, 1, 1)
+    )
+    assertEquals(
+      "组合数学_推导_1700000000000_p2_of_3.png",
+      TiledBitmapExporter.buildExportFileName("组合数学 推导", 1700000000000L, 2, 3)
+    )
+    // 空标题或隐藏标题（effectiveTitle == ""）统一回退为 GeminiCard_<时间戳>.png
+    assertEquals(
+      "GeminiCard_1700000000000.png",
+      TiledBitmapExporter.buildExportFileName("", 1700000000000L, 1, 1)
+    )
+    assertEquals(
+      "GeminiCard_1700000000000_p1_of_2.png",
+      TiledBitmapExporter.buildExportFileName("   ", 1700000000000L, 1, 2)
+    )
+    assertEquals(
+      "GeminiCard_1700000000000.png",
+      TiledBitmapExporter.buildExportFileName("///:***?...", 1700000000000L, 1, 1)
+    )
+    val hiddenDoc = ChatDocument(
+      id = "d1",
+      title = "不应泄露的标题",
+      hideTitle = true,
+      createdAtText = "2026-12-22",
+      turns = emptyList(),
+    )
+    assertEquals(
+      "GeminiCard_1700000000000.png",
+      TiledBitmapExporter.buildExportFileName(hiddenDoc.effectiveTitle, 1700000000000L, 1, 1)
+    )
+    // 超长标题安全截断
+    val longTitle = "超长自定义对话标题测试".repeat(8)
+    val sanitized = TiledBitmapExporter.sanitizeExportTitle(longTitle)
+    assertTrue(sanitized.length <= 40)
+    assertTrue(sanitized.isNotEmpty())
+  }
+
+  @Test
+  fun latexBinomAndChinese_preservedInSentenceSplitterAndBlockParser() {
+    val paragraph =
+      """考虑组合公式 \(\sum_{k=0}^{6} \binom{10-k}{4} = \text{总方案数，即 } 210\)。第二句继续说明 \[P(\text{中文事件}) = \frac{\binom{10-k}{4}}{\binom{10}{4}}\]！"""
+    val sentences = SentenceSplitter.split(paragraph)
+    assertEquals(2, sentences.size)
+    assertTrue(sentences[0].contains("""\binom{10-k}{4}"""))
+    assertTrue(sentences[0].contains("""\text{总方案数，即 }"""))
+    assertTrue(sentences[1].contains("""P(\text{中文事件})"""))
+
+    val md = """
+      A: 下面给出完整组合推导：
+
+      \[
+      \text{总方案数} = \sum_{k=0}^{6} \binom{10-k}{4} \cdot \text{权重}(k) = \binom{10}{4} + \binom{9}{4} + \binom{8}{4} + \binom{7}{4} + \binom{6}{4} + \binom{5}{4} + \binom{4}{4}
+      \]
+    """.trimIndent()
+    val doc = MarkdownBlockParser.parseMarkdown(md)
+    val blocks = doc.turns[0].blocks
+    assertEquals(listOf(BlockType.PARAGRAPH, BlockType.MATH), blocks.map { it.type })
+    assertTrue(blocks[1].rawMarkdown.contains("""\binom{10-k}{4}"""))
+    assertTrue(blocks[1].rawMarkdown.contains("""\text{总方案数}"""))
   }
 }

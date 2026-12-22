@@ -56,6 +56,16 @@
     <string name="pure_image_guide_text">Image extracted — add a prompt or reply caption anytime</string>
     <string name="default_doc_title">Gemini Excerpt</string>
 
+    <!-- Custom Document Title -->
+    <string name="title_edit_dialog_title">Edit card title</string>
+    <string name="title_edit_field_hint">Custom title (leave empty to hide)</string>
+    <string name="title_clear_action">Clear title</string>
+    <string name="title_hide_toggle">Hide card title</string>
+    <string name="title_hide_toggle_desc">Omit top header bar with no extra space</string>
+    <string name="title_restore_default">Restore default</string>
+    <string name="title_hidden_placeholder">Title hidden</string>
+    <string name="clip_card_title_label">Card title</string>
+
     <!-- Workbench Status & Hints -->
     <string name="status_blocks_count">%1$d/%2$d blocks</string>
     <string name="status_pages_estimate">~%1$d pages</string>

@@ -51,6 +51,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -107,6 +108,7 @@ private sealed interface TextEditorTarget {
 fun ClipEditorSheet(
   document: ChatDocument,
   hideUserTurns: Boolean,
+  onUpdateDocumentTitle: (String, Boolean) -> Unit,
   onToggleHideUserTurns: (Boolean) -> Unit,
   onToggleTurn: (String) -> Unit,
   onToggleBlock: (String) -> Unit,
@@ -129,6 +131,7 @@ fun ClipEditorSheet(
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val haptics = LocalAppHaptics.current
+  var showTitleEditor by remember { mutableStateOf(false) }
   var sentenceEditingBlock by remember { mutableStateOf<ContentBlock?>(null) }
   var textEditorTarget by remember { mutableStateOf<TextEditorTarget?>(null) }
   var pendingImageTargetTurnId by remember { mutableStateOf<String?>(null) }
@@ -214,6 +217,62 @@ fun ClipEditorSheet(
             Spacer(modifier = Modifier.width(4.dp))
             Text(text = stringResource(R.string.action_reset_clip), maxLines = 1)
           }
+        }
+      }
+
+      Spacer(modifier = Modifier.height(10.dp))
+
+      // 顶部同步卡片标题编辑入口（无描边阶梯色调容器）
+      val currentEffectiveTitle = document.effectiveTitle
+      val isTitleHidden = currentEffectiveTitle.isEmpty()
+      Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(20.dp))
+          .clickable {
+            haptics.tick()
+            showTitleEditor = true
+          }
+          .testTag("clip_edit_title_row"),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = stringResource(R.string.clip_card_title_label),
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              text = if (isTitleHidden) {
+                stringResource(R.string.title_hidden_placeholder)
+              } else {
+                currentEffectiveTitle
+              },
+              style = MaterialTheme.typography.titleMedium,
+              color = if (isTitleHidden) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              } else {
+                MaterialTheme.colorScheme.onSurface
+              },
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Icon(
+            imageVector = Icons.Outlined.Edit,
+            contentDescription = stringResource(R.string.title_edit_dialog_title),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+          )
         }
       }
 
@@ -523,6 +582,21 @@ fun ClipEditorSheet(
     }
   }
 
+  if (showTitleEditor) {
+    EditTitleDialog(
+      currentTitle = document.title,
+      originalTitle = document.originalTitle,
+      initialHideTitle = document.hideTitle,
+      onReadClipboard = onReadClipboard,
+      onEmptyClipboard = onEmptyClipboard,
+      onConfirm = { newTitle, hideTitle ->
+        onUpdateDocumentTitle(newTitle, hideTitle)
+        showTitleEditor = false
+      },
+      onDismiss = { showTitleEditor = false },
+    )
+  }
+
   sentenceEditingBlock?.let { target ->
     SentenceSelectorDialog(
       block = target,
@@ -610,6 +684,216 @@ fun ClipEditorSheet(
       }
     }
   }
+}
+
+/**
+ * 无描边 M3 Expressive 卡片标题编辑对话框：
+ * 支持自定义输入、一键清空、粘贴剪贴板、恢复原始标题及隐藏卡片标题开关。
+ */
+@Composable
+internal fun EditTitleDialog(
+  currentTitle: String,
+  originalTitle: String,
+  initialHideTitle: Boolean,
+  onReadClipboard: () -> String?,
+  onEmptyClipboard: () -> Unit,
+  onConfirm: (title: String, hideTitle: Boolean) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var value by remember(currentTitle) { mutableStateOf(currentTitle) }
+  var hideTitle by remember(initialHideTitle) { mutableStateOf(initialHideTitle) }
+  val haptics = LocalAppHaptics.current
+
+  val fieldColors = TextFieldDefaults.colors(
+    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    focusedIndicatorColor = Color.Transparent,
+    unfocusedIndicatorColor = Color.Transparent,
+    disabledIndicatorColor = Color.Transparent,
+  )
+
+  val canRestoreDefault = value.trim() != originalTitle.trim() || hideTitle
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    shape = RoundedCornerShape(28.dp),
+    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    title = {
+      Text(
+        text = stringResource(R.string.title_edit_dialog_title),
+        style = MaterialTheme.typography.titleLarge,
+      )
+    },
+    text = {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        TextField(
+          value = value,
+          onValueChange = { next ->
+            value = next
+            if (next.isNotBlank() && hideTitle) {
+              hideTitle = false
+            }
+          },
+          placeholder = { Text(stringResource(R.string.title_edit_field_hint)) },
+          maxLines = 2,
+          trailingIcon = if (value.isNotEmpty()) {
+            {
+              IconButton(
+                onClick = {
+                  haptics.tick()
+                  value = ""
+                },
+                modifier = Modifier.testTag("title_editor_clear_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Close,
+                  contentDescription = stringResource(R.string.title_clear_action),
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+          } else {
+            null
+          },
+          shape = RoundedCornerShape(16.dp),
+          colors = fieldColors,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("title_editor_input"),
+        )
+
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = MaterialTheme.colorScheme.surfaceContainer,
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable {
+              val next = !hideTitle
+              haptics.toggle(next)
+              hideTitle = next
+            },
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.title_hide_toggle),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = stringResource(R.string.title_hide_toggle_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            Switch(
+              checked = hideTitle,
+              onCheckedChange = { checked ->
+                haptics.toggle(checked)
+                hideTitle = checked
+              },
+              modifier = Modifier.testTag("title_editor_hide_switch"),
+            )
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          FilledTonalButton(
+            onClick = {
+              val clip = onReadClipboard()
+              if (clip.isNullOrBlank()) {
+                onEmptyClipboard()
+              } else {
+                haptics.tick()
+                value = clip.replace(Regex("""\s+"""), " ").trim()
+                hideTitle = false
+              }
+            },
+            colors = ButtonDefaults.filledTonalButtonColors(
+              containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+              contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("title_editor_paste_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.ContentPaste,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = stringResource(R.string.action_paste),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+
+          FilledTonalButton(
+            onClick = {
+              haptics.tick()
+              value = originalTitle
+              hideTitle = false
+            },
+            enabled = canRestoreDefault,
+            colors = ButtonDefaults.filledTonalButtonColors(
+              containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+              contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("title_editor_restore_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Restore,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = stringResource(R.string.title_restore_default),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
+    },
+    confirmButton = {
+      FilledTonalButton(
+        onClick = {
+          haptics.confirm()
+          onConfirm(value, hideTitle)
+        },
+        modifier = Modifier.testTag("title_editor_confirm_button"),
+      ) {
+        Text(stringResource(R.string.action_confirm))
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text(stringResource(R.string.action_cancel))
+      }
+    },
+  )
 }
 
 @Composable

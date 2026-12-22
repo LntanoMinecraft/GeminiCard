@@ -209,12 +209,17 @@ object CardHtmlBridge {
         val assetPath = path.removePrefix("/assets/")
         runCatching {
           val stream = context.assets.open(assetPath)
-          WebResourceResponse(mimeTypeFor(assetPath), "utf-8", stream)
+          val mime = mimeTypeFor(assetPath)
+          val encoding = if (isTextMimeType(mime)) "utf-8" else null
+          WebResourceResponse(mime, encoding, stream)
         }.getOrNull()
       }
       else -> null
     }
   }
+
+  private fun isTextMimeType(mime: String): Boolean =
+    mime.startsWith("text/") || mime == "application/javascript" || mime == "image/svg+xml"
 
   private fun mimeTypeFor(path: String): String = when {
     path.endsWith(".html", ignoreCase = true) -> "text/html"
@@ -241,7 +246,7 @@ object CardHtmlBridge {
   ): String {
     val dto = RenderPayloadDto(
       requestId = requestId,
-      title = document.title,
+      title = document.effectiveTitle,
       createdAtText = document.createdAtText,
       tapClipMode = tapClipMode,
       isDarkCanvas = isDarkCanvas,

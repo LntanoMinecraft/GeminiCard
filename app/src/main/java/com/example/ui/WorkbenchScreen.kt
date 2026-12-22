@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.OpenInBrowser
@@ -84,6 +85,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -120,6 +122,7 @@ fun WorkbenchScreen(
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
   var showImportDialog by remember { mutableStateOf(false) }
+  var showTitleDialog by remember { mutableStateOf(false) }
   var showQuickPromptDialog by remember { mutableStateOf(false) }
   var showQuickReplyDialog by remember { mutableStateOf(false) }
   var dismissedPureImageDocId by remember { mutableStateOf<String?>(null) }
@@ -221,21 +224,51 @@ fun WorkbenchScreen(
         .statusBarsPadding()
         .navigationBarsPadding(),
     ) {
-      // Minimal Top Action Bar
+      // Minimal Top Action Bar（点击左侧标题区域即可自定义对话标题）
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+          .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text(
-          text = stringResource(R.string.app_name),
-          style = MaterialTheme.typography.titleLarge,
-          color = MaterialTheme.colorScheme.onSurface,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f),
-        )
+        val displayTitle = uiState.document.effectiveTitle
+        val isTitleHidden = displayTitle.isEmpty()
+        Row(
+          modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable {
+              haptics.tick()
+              showTitleDialog = true
+            }
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .testTag("workbench_title_button"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Text(
+            text = if (isTitleHidden) {
+              stringResource(R.string.title_hidden_placeholder)
+            } else {
+              displayTitle
+            },
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = if (isTitleHidden) {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+              MaterialTheme.colorScheme.onSurface
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          Icon(
+            imageVector = Icons.Outlined.Edit,
+            contentDescription = stringResource(R.string.title_edit_dialog_title),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp),
+          )
+        }
 
         IconButton(
           onClick = {
@@ -775,10 +808,29 @@ fun WorkbenchScreen(
     )
   }
 
+  if (showTitleDialog) {
+    EditTitleDialog(
+      currentTitle = uiState.document.title,
+      originalTitle = uiState.document.originalTitle,
+      initialHideTitle = uiState.document.hideTitle,
+      onReadClipboard = { readClipboardText(context) },
+      onEmptyClipboard = {
+        haptics.reject()
+        viewModel.showMessage(clipboardEmptyMsg)
+      },
+      onConfirm = { newTitle, hideTitle ->
+        viewModel.updateDocumentTitle(newTitle, hideTitle)
+        showTitleDialog = false
+      },
+      onDismiss = { showTitleDialog = false },
+    )
+  }
+
   if (showClipSheet) {
     ClipEditorSheet(
       document = uiState.document,
       hideUserTurns = uiState.config.hideUserTurns,
+      onUpdateDocumentTitle = viewModel::updateDocumentTitle,
       onToggleHideUserTurns = viewModel::setHideUserTurns,
       onToggleTurn = viewModel::toggleTurn,
       onToggleBlock = viewModel::toggleBlock,
